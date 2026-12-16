@@ -1,0 +1,8 @@
+# Packages only for enchilada (OnePlus 6, SDM845), in addition to common/pakete.
+# hardware support of Mobian (kernel, firmware from the Android partitions through droid-juicer, qrtr, rmtfs,
+# tqftpserv, pd-mapper, ALSA UCM)
+sdm845-support
+# vibration profile for feedbackd
+feedbackd-device-themes
+# sensors on the sensor DSP (SLPI): FastRPC service for libssc/iio-sensor-proxy, files from droid-juicer
+hexagonrpcd

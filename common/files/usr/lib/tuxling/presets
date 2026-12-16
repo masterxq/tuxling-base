@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Applies the systemd presets of a tuxling package (its files /usr/lib/systemd/system-preset/*.preset, lines
+# "enable <unit>" and "disable <unit>") with systemctl, each line once: lines applied before are listed in
+# /var/lib/tuxling/presets/<file> and stay untouched, so later changes of the administrator are kept. Run by the
+# postinst of the packages (also in the image build, where systemctl works on the file system only).
+#   presets <package>
+set -u
+P=${1:?package}
+S=/var/lib/tuxling/presets
+mkdir -p $S
+for f in $(dpkg-query -L "$P" 2>/dev/null | grep '^/usr/lib/systemd/system-preset/[^/]*\.preset$'); do
+	n=${f##*/}
+	sed -e 's/#.*//' "$f" | awk 'NF == 2 && ($1 == "enable" || $1 == "disable") {print $1, $2}' > "$S/$n.neu"
+	while read -r was unit; do
+		! grep -qxF "$was $unit" "$S/$n" 2>/dev/null || continue
+		systemctl "$was" "$unit" </dev/null >/dev/null 2>&1 || echo "tuxling presets: systemctl $was $unit failed"
+	done < "$S/$n.neu"
+	mv "$S/$n.neu" "$S/$n"
+done
+exit 0

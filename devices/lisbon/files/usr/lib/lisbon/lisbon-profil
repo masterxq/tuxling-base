@@ -1,0 +1,393 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lisbon-profil - start profiles and themes (Mobian on lisbon). POSIX sh, also runs under busybox.
+#
+#   lisbon-profil status             active choice, themes (an/aus/offen/fallback), guard
+#   lisbon-profil liste              all themes and profiles with their description
+#   lisbon-profil setze <choice>     choice for good to /etc/lisbon/profil (works from the next start on)
+#   lisbon-profil einmal <choice>    choice only for the next start (/etc/lisbon/profil.einmal)
+#   lisbon-profil an <theme>         switch a theme on in the running system (locks away, modules, units)
+#   lisbon-profil aus <theme>        switch a theme off (stop and mask units, lock modules; modules loaded
+#                                    already stay until the restart)
+#   lisbon-profil wache              state of the way back; "wache reset [<theme>]" clears fallback
+#   lisbon-profil start              from the service lisbon-profil.service (early, before udev)
+#   lisbon-profil ok-warten          from the service lisbon-bootok.service: wait for the start target, report success 30 s later
+#   lisbon-profil sauber             from the service lisbon-wache.service at an orderly shutdown
+#   lisbon-profil generator <dir> <early>   from the systemd generator
+#
+# Choice (file and kernel command line alike): words, separated by commas or blanks.
+#   <profile>  themes of the profile (/usr/lib/lisbon/profile/<profile>, own ones below /etc/lisbon/profile/)
+#   <theme>    add this theme             +<theme> the same        -<theme> leave this theme out
+#   Examples: standard | minimal | ohne-funk | minimal,+anzeige | standard,-gpu | anzeige,gpu
+# Precedence: lisbon.profil=<choice> on the kernel command line, then /etc/lisbon/profil.einmal (deleted at the
+# start), then /etc/lisbon/profil, else "standard". lisbon.themen=<choice> is appended in any case.
+# Themes: /usr/lib/lisbon/themen/<name>.thema (fields see LIESMICH there).
+# LISBON_ROOT=<directory> works against another root directory (PC test, initramfs).
+R=${LISBON_ROOT:-}
+TD=$R/usr/lib/lisbon/themen
+TE=$R/etc/lisbon/themen
+PD=$R/usr/lib/lisbon/profile
+PE=$R/etc/lisbon/profile
+W=$R/var/lib/lisbon/wache
+RUN=${LISBON_RUN:-$R/run}
+AKTIV=$RUN/lisbon/profil.aktiv
+BOOTID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo -)
+# Kernel on probation (tuxling-kernel-select): the kernel fallback in the initramfs handles failed starts of this kernel
+KPROBE=$R/var/lib/tuxling/kernel/pending
+# armed_boot <file>: boot_id of an armed file ("<boot_id>" or "<boot_id> kernel-probe")
+armed_boot() { b= _k=; read -r b _k < "$1" 2>/dev/null; echo "$b"; }
+
+themadatei() { if [ -f "$TE/$1.thema" ]; then echo "$TE/$1.thema"; elif [ -f "$TD/$1.thema" ]; then echo "$TD/$1.thema"; else return 1; fi; }
+profildatei() { if [ -f "$PE/$1" ]; then echo "$PE/$1"; elif [ -f "$PD/$1" ]; then echo "$PD/$1"; else return 1; fi; }
+# Read all themes once (no subprocesses, the script runs before udev in the start path): variables T_<name>_<FIELD>,
+# list ALLE. Theme names consist of letters, digits and "_" (other files are skipped).
+ALLE=
+lade_themen() {
+	[ -n "$ALLE" ] && return 0
+	for f in "$TD"/*.thema "$TE"/*.thema; do
+		[ -f "$f" ] || continue
+		n=${f##*/}; n=${n%.thema}
+		case "$n" in ''|*[!A-Za-z0-9_]*) continue ;; esac
+		BESCHREIBUNG= MODULE= LADEN= UNITS= SPERRE= BRAUCHT= WACHE=0 STAND=bereit FUNK=0
+		. "$f"
+		for k in BESCHREIBUNG MODULE LADEN UNITS SPERRE BRAUCHT WACHE STAND FUNK; do eval "T_${n}_$k=\$$k"; done
+		case " $ALLE " in *" $n "*) ;; *) ALLE="$ALLE $n" ;; esac
+	done
+	ALLE=$(printf '%s\n' $ALLE | sort | tr '\n' ' ')
+}
+alle_themen() { lade_themen; echo $ALLE; }
+gibt_thema() { lade_themen; case " $ALLE " in *" $1 "*) return 0 ;; esac; return 1; }
+# feld <theme> <FIELD>: value to $WERT and to standard output
+feld() { f "$1" "$2" || return 1; printf '%s\n' "$WERT"; }
+# f <theme> <FIELD>: only set $WERT (no subprocess)
+f() { lade_themen; gibt_thema "$1" || { WERT=; return 1; }; eval "WERT=\$T_${1}_$2"; }
+in_liste() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
+ohne() { o=; for x in $2; do [ "$x" = "$1" ] || o="$o $x"; done; echo $o; }
+zeilen() { sed -e 's/#.*//' "$1" | tr ',\n' '  '; }
+
+# determine the choice: sets QUELLE and ANFRAGE
+anfrage() {
+	QUELLE= ANFRAGE= ZUSATZ=
+	for w in $(cat /proc/cmdline 2>/dev/null); do
+		case "$w" in
+			lisbon.profil=*) ANFRAGE=${w#*=}; QUELLE=kommandozeile ;;
+			lisbon.themen=*) ZUSATZ=${w#*=} ;;
+		esac
+	done
+	if [ -z "$QUELLE" ] && [ -s "$R/etc/lisbon/profil.einmal" ]; then
+		ANFRAGE=$(zeilen "$R/etc/lisbon/profil.einmal"); QUELLE=/etc/lisbon/profil.einmal
+	fi
+	if [ -z "$QUELLE" ] && [ -f "$R/etc/lisbon/profil" ]; then
+		ANFRAGE=$(zeilen "$R/etc/lisbon/profil"); [ -n "$(echo $ANFRAGE)" ] && QUELLE=/etc/lisbon/profil
+	fi
+	[ -n "$QUELLE" ] || { ANFRAGE=standard; QUELLE=vorgabe; }
+	ANFRAGE=$(echo $(echo "$ANFRAGE $ZUSATZ" | tr ',' ' '))
+}
+
+# Guard (read-only): which theme drops out because of an unconfirmed previous start? -> OPFER (or empty)
+wache_opfer() {
+	OPFER= rang=0
+	sauber=$(cat "$W/sauber" 2>/dev/null)
+	for a in "$W"/*.armed; do
+		[ -f "$a" ] || continue
+		b= wk=; read -r b wk < "$a" 2>/dev/null
+		[ "$b" = "$BOOTID" ] && continue      # von diesem Start
+		[ -n "$b" ] && [ "$b" = "$sauber" ] && continue   # voriger Start endete geordnet
+		# start of a kernel on probation: the kernel fallback (initramfs) counts its failure, not the theme
+		[ "$wk" = kernel-probe ] && continue
+		t=$(basename "$a" .armed)
+		f "$t" WACHE; r=$WERT; case "$r" in ''|*[!0-9]*) r=1 ;; esac
+		[ "$r" -gt "$rang" ] && { rang=$r; OPFER=$t; }
+	done
+}
+
+# aufloesen <request>: sets AN (active themes), OFFEN (not accepted yet, left out), FALLBACK, FEHLT (unknown/dependency)
+aufloesen() {
+	AN= OFFEN= FALLBACK= FEHLT= weg= basis=0 woerter=0
+	for tok in $1; do
+		case "$tok" in
+			-*) weg="$weg ${tok#-}" ;;
+			+*) t=${tok#+}; gibt_thema "$t" && { in_liste "$t" "$AN" || AN="$AN $t"; } || FEHLT="$FEHLT $t(unbekannt)" ;;
+			*)
+				woerter=$((woerter + 1))
+				if p=$(profildatei "$tok"); then
+					basis=1
+					for t in $(zeilen "$p"); do
+						gibt_thema "$t" || continue
+						f "$t" STAND; if [ "$WERT" = offen ]; then in_liste "$t" "$OFFEN" || OFFEN="$OFFEN $t"; continue; fi
+						in_liste "$t" "$AN" || AN="$AN $t"
+					done
+				elif gibt_thema "$tok"; then
+					in_liste "$tok" "$AN" || AN="$AN $tok"
+				else
+					FEHLT="$FEHLT $tok(unbekannt)"
+				fi ;;
+		esac
+	done
+	# only additions (+x/-x) without a profile and without a theme: build on standard
+	if [ $woerter = 0 ]; then
+		extra=$AN; aufloesen_basis standard; for t in $extra; do in_liste "$t" "$AN" || AN="$AN $t"; done
+	fi
+	# open themes chosen explicitly count as chosen
+	for t in $AN; do OFFEN=$(ohne "$t" "$OFFEN"); done
+	# add the dependencies
+	n=0
+	while [ $n -lt 4 ]; do
+		for t in $AN; do f "$t" BRAUCHT; for b in $WERT; do in_liste "$b" "$AN" || AN="$AN $b"; done; done
+		n=$((n + 1))
+	done
+	# deselection and fallback
+	for t in $weg; do AN=$(ohne "$t" "$AN"); done
+	for t in $AN; do [ -f "$W/$t.fallback" ] && { FALLBACK="$FALLBACK $t"; AN=$(ohne "$t" "$AN"); }; done
+	wache_opfer
+	[ -n "$OPFER" ] && in_liste "$OPFER" "$AN" && { FALLBACK="$FALLBACK $OPFER"; AN=$(ohne "$OPFER" "$AN"); }
+	# themes whose precondition is missing now
+	n=0
+	while [ $n -lt 4 ]; do
+		for t in $AN; do
+			f "$t" BRAUCHT
+			for b in $WERT; do
+				in_liste "$b" "$AN" || { AN=$(ohne "$t" "$AN"); FEHLT="$FEHLT $t(braucht-$b)"; break; }
+			done
+		done
+		n=$((n + 1))
+	done
+	AN=$(echo $AN); OFFEN=$(echo $OFFEN); FALLBACK=$(echo $FALLBACK); FEHLT=$(echo $FEHLT)
+}
+aufloesen_basis() {
+	p=$(profildatei "$1") || return 0
+	for t in $(zeilen "$p"); do
+		gibt_thema "$t" || continue
+		f "$t" STAND; if [ "$WERT" = offen ]; then in_liste "$t" "$OFFEN" || OFFEN="$OFFEN $t"; continue; fi
+		in_liste "$t" "$AN" || AN="$AN $t"
+	done
+}
+
+# load the state: from /run (after the service lisbon-profil), else compute it fresh
+stand() {
+	if [ "${1:-}" != neu ] && [ -f "$AKTIV" ]; then
+		QUELLE=$(sed -n 's/^quelle=//p' "$AKTIV"); ANFRAGE=$(sed -n 's/^anfrage=//p' "$AKTIV")
+		AN=$(sed -n 's/^themen=//p' "$AKTIV"); OFFEN=$(sed -n 's/^offen=//p' "$AKTIV")
+		FALLBACK=$(sed -n 's/^fallback=//p' "$AKTIV"); FEHLT=$(sed -n 's/^fehlt=//p' "$AKTIV")
+		return 0
+	fi
+	anfrage; aufloesen "$ANFRAGE"
+}
+schreibe_aktiv() {
+	mkdir -p "$RUN/lisbon"
+	printf 'quelle=%s\nanfrage=%s\nthemen=%s\noffen=%s\nfallback=%s\nfehlt=%s\n' \
+		"$QUELLE" "$ANFRAGE" "$AN" "$OFFEN" "$FALLBACK" "$FEHLT" > "$AKTIV.neu" && mv "$AKTIV.neu" "$AKTIV"
+}
+# aus_themen: sets AUS (all themes that are not active)
+aus_themen() { lade_themen; AUS=; for x in $ALLE; do in_liste "$x" "$AN" || AUS="$AUS $x"; done; AUS=$(echo $AUS); }
+
+# write locks and load lists to /run (modprobe and systemd-modules-load read there)
+schreibe_module() {
+	mkdir -p "$RUN/modprobe.d" "$RUN/modules-load.d"
+	{
+		echo "# erzeugt von lisbon-profil: Module der abgewaehlten Themen (Auswahl: $ANFRAGE)"
+		aus_themen; frei_module=
+		for a in $AN; do f "$a" MODULE; frei_module="$frei_module $WERT"; done
+		for t in $AUS; do
+			f "$t" MODULE
+			for m in $WERT; do
+				# a module that an active theme lists too stays free
+				frei=0; in_liste "$m" "$frei_module" && frei=1
+				[ $frei = 1 ] || printf 'blacklist %s\ninstall %s /bin/false\n' "$m" "$m"
+			done
+		done
+	} > "$RUN/modprobe.d/lisbon-profil.conf.neu"
+	# replace through a new file: libkmod (also in systemd-udevd) notices a changed configuration by the
+	# modification time of the folder, an overwrite in place would go unnoticed
+	mv "$RUN/modprobe.d/lisbon-profil.conf.neu" "$RUN/modprobe.d/lisbon-profil.conf"
+	{
+		echo "# erzeugt von lisbon-profil: Module der aktiven Themen ohne Geraete-Alias"
+		for t in $AN; do f "$t" LADEN; for m in $WERT; do echo "$m"; done; done
+	} > "$RUN/modules-load.d/lisbon-profil.conf.neu"
+	mv "$RUN/modules-load.d/lisbon-profil.conf.neu" "$RUN/modules-load.d/lisbon-profil.conf"
+}
+
+cmd_start() {
+	anfrage; aufloesen "$ANFRAGE"
+	mkdir -p "$W"
+	# guard: carry the state forward
+	if [ -n "$OPFER" ]; then
+		n=1; while [ -e "$W/$OPFER.failed-$n" ]; do n=$((n + 1)); done
+		mv "$W/$OPFER.armed" "$W/$OPFER.failed-$n"
+		echo "$(date '+%F %T') failed-$n: Start $(cat "$W/$OPFER.failed-$n") endete ohne Erfolgsmeldung und ohne geordnetes Herunterfahren" > "$W/$OPFER.fallback"
+		echo "<3>lisbon-profil: Thema $OPFER bleibt aus (voriger Start unbestaetigt); wieder ein: lisbon-profil wache reset $OPFER" > /dev/kmsg 2>/dev/null
+	fi
+	for a in "$W"/*.armed; do [ -f "$a" ] && [ "$(armed_boot "$a")" != "$BOOTID" ] && rm -f "$a"; done
+	probe=
+	if [ -f "$KPROBE" ]; then
+		pk= kr=; read -r pk _r < "$KPROBE"; read -r kr < /proc/sys/kernel/osrelease
+		[ -n "$pk" ] && [ "$pk" = "$kr" ] && probe=" kernel-probe"
+	fi
+	for t in $AN; do
+		f "$t" WACHE; r=$WERT; case "$r" in ''|*[!0-9]*) r=0 ;; esac
+		[ "$r" -gt 0 ] && echo "$BOOTID$probe" > "$W/$t.armed"
+	done
+	sync
+	schreibe_aktiv
+	schreibe_module
+	rm -f "$R/etc/lisbon/profil.einmal"
+	echo "<6>lisbon-profil: quelle=$QUELLE anfrage=[$ANFRAGE] themen=[$AN] offen=[$OFFEN] fallback=[$FALLBACK] fehlt=[$FEHLT]" > /dev/kmsg 2>/dev/null
+	return 0
+}
+
+cmd_ok() {
+	mkdir -p "$W" "$R/var/lib/lisbon"
+	for a in "$W"/*.armed; do [ -f "$a" ] && [ "$(armed_boot "$a")" = "$BOOTID" ] && rm -f "$a"; done
+	rm -f "$R/var/lib/lisbon/boot-attempts"
+	date '+%F %T' > "$R/var/lib/lisbon/last-good-boot"
+	sync
+}
+
+# Wait for the start target, then 30 s of probation, then report success. Do not wait for the end of all start
+# jobs (systemctl is-system-running --wait): services outside the start target, e.g. the modem start, may finish
+# later or hang without the start counting as failed.
+cmd_ok_warten() {
+	ziel=$(systemctl get-default)
+	n=0
+	until systemctl is-active --quiet "$ziel"; do
+		n=$((n + 1))
+		[ $n -lt 300 ] || { echo "lisbon-profil: Startziel $ziel nach 300 s nicht erreicht ($(systemctl is-system-running)), keine Erfolgsmeldung" >&2; return 1; }
+		sleep 1
+	done
+	sleep 30
+	systemctl is-active --quiet "$ziel" || { echo "lisbon-profil: Startziel $ziel nicht mehr aktiv, keine Erfolgsmeldung" >&2; return 1; }
+	cmd_ok
+	echo "lisbon-profil: Start gelungen (Ziel $ziel, Zustand $(systemctl is-system-running), $(cut -d' ' -f1 /proc/uptime) s)"
+}
+
+cmd_sauber() { mkdir -p "$W"; echo "$BOOTID" > "$W/sauber"; sync; }
+
+# find the unit file (for the links of the generator); instances of templates point to the template
+unitpfad() {
+	u=$1
+	case "$u" in *@?*.*) v="${u%%@*}@.${u##*.}" ;; *) v=$u ;; esac
+	for d in "$R/etc/systemd/system" "$R/usr/lib/systemd/system" "$R/lib/systemd/system"; do
+		[ -e "$d/$v" ] && { echo "${d#$R}/$v"; return 0; }
+	done
+	return 1
+}
+cmd_generator() {
+	G=$1; E=${2:-$1}
+	stand
+	mkdir -p "$G/lisbon-themen.target.wants" "$E"
+	for t in $AN; do
+		ln -sf /usr/lib/systemd/system/lisbon-thema@.target "$G/lisbon-themen.target.wants/lisbon-thema@$t.target"
+		f "$t" UNITS
+		for u in $WERT; do
+			p=$(unitpfad "$u") || continue
+			mkdir -p "$G/lisbon-thema@$t.target.wants"
+			ln -sf "$p" "$G/lisbon-thema@$t.target.wants/$u"
+		done
+	done
+	aus_themen; frei_units=
+	for a in $AN; do f "$a" UNITS; frei_units="$frei_units $WERT"; f "$a" SPERRE; frei_units="$frei_units $WERT"; done
+	for t in $AUS; do
+		f "$t" UNITS; us=$WERT; f "$t" SPERRE
+		for u in $us $WERT; do
+			frei=0; in_liste "$u" "$frei_units" && frei=1
+			[ $frei = 1 ] || ln -sf /dev/null "$E/$u"
+		done
+	done
+	if in_liste oberflaeche "$AN"; then z=graphical.target; else z=multi-user.target; fi
+	ln -sf /usr/lib/systemd/system/$z "$E/default.target"
+}
+
+cmd_status() {
+	stand
+	echo "Auswahl:  $ANFRAGE   (Quelle: $QUELLE$([ -f "$AKTIV" ] || echo ', noch nicht angewandt'))"
+	echo "an:       ${AN:--}"
+	aus_themen; echo "aus:      $AUS"
+	[ -n "$OFFEN" ] && echo "offen:    $OFFEN   (nicht abgenommen, nur per +<thema>)"
+	[ -n "$FALLBACK" ] && echo "fallback: $FALLBACK   (lisbon-profil wache)"
+	[ -n "$FEHLT" ] && echo "entfaellt: $FEHLT"
+	e=$(cat "$R/etc/lisbon/profil.einmal" 2>/dev/null); [ -n "$e" ] && echo "naechster Start einmalig: $e"
+	echo "dauerhaft: $(zeilen "$R/etc/lisbon/profil" 2>/dev/null || echo '(keine Datei: standard)')"
+	return 0
+}
+cmd_liste() {
+	echo "Themen:"
+	for t in $(alle_themen); do
+		printf '  %-14s %-7s %s%s\n' "$t" "$(feld "$t" STAND)" "$(feld "$t" BESCHREIBUNG)" "$([ "$(feld "$t" FUNK)" = 1 ] && echo ' [Funk]')"
+	done
+	echo "Profile:"
+	for p in $( { ls "$PD" 2>/dev/null; ls "$PE" 2>/dev/null; } | sort -u); do
+		printf '  %-14s %s\n' "$p" "$(echo $(zeilen "$(profildatei "$p")"))"
+	done
+}
+cmd_wache() {
+	if [ "${1:-}" = reset ]; then
+		if [ -n "${2:-}" ]; then rm -f "$W/$2.fallback" "$W/$2".failed-*; else rm -f "$W"/*.fallback "$W"/*.failed-*; fi
+		echo "fallback geloescht, wirkt ab dem naechsten Start (sofort: lisbon-profil an <thema>)"; return 0
+	fi
+	echo "Wache ($W), dieser Start $BOOTID, letztes geordnetes Herunterfahren: $(cat "$W/sauber" 2>/dev/null || echo -)"
+	for f in "$W"/*.armed "$W"/*.fallback "$W"/*.failed-*; do [ -f "$f" ] && echo "  ${f##*/}: $(cat "$f")"; done
+	return 0
+}
+pruefe_auswahl() {
+	for tok in $(echo "$1" | tr ',' ' '); do
+		n=${tok#[+-]}
+		profildatei "$n" >/dev/null || gibt_thema "$n" || { echo "lisbon-profil: '$n' ist weder Profil noch Thema (lisbon-profil liste)" >&2; return 1; }
+	done
+}
+cmd_setze() {   # cmd_setze <datei> <auswahl...>
+	# own name: lade_themen uses f as its loop variable
+	ZIEL=$1; shift
+	[ $# -gt 0 ] || { echo "Aufruf: lisbon-profil setze|einmal <auswahl>" >&2; return 2; }
+	pruefe_auswahl "$*" || return 1
+	mkdir -p "$R/etc/lisbon"
+	echo "$*" > "$ZIEL" && echo "$ZIEL: $*   (wirkt ab dem naechsten Start)"
+}
+# The helper functions use t, b, m and so on themselves (POSIX sh knows no local variables): the theme is
+# therefore kept in TH.
+cmd_an() {
+	TH=${1:-}; gibt_thema "$TH" || { echo "lisbon-profil: Thema '$TH' unbekannt" >&2; return 1; }
+	stand
+	f "$TH" BRAUCHT; MIT="$WERT $TH"
+	for x in $MIT; do in_liste "$x" "$AN" || AN="$AN $x"; done
+	AN=$(echo $AN); OFFEN=$(ohne "$TH" "$OFFEN"); FALLBACK=$(ohne "$TH" "$FALLBACK")
+	schreibe_aktiv; schreibe_module
+	systemctl daemon-reload
+	# systemd-udevd keeps the modprobe configuration in memory; make it read it anew after the change (otherwise
+	# the locks of the theme would stay in effect for loading through device aliases)
+	udevadm control --reload
+	for x in $MIT; do
+		for m in $(feld "$x" LADEN); do modprobe "$m" || echo "lisbon-profil: modprobe $m gescheitert" >&2; done
+	done
+	udevadm trigger --action=add --subsystem-match=platform --subsystem-match=i2c --subsystem-match=spi 2>/dev/null
+	udevadm settle --timeout=10 2>/dev/null
+	systemctl start "lisbon-thema@$TH.target"
+	echo "Thema $TH an (bis zum Neustart; dauerhaft: lisbon-profil setze ...)"
+}
+cmd_aus() {
+	TH=${1:-}; gibt_thema "$TH" || { echo "lisbon-profil: Thema '$TH' unbekannt" >&2; return 1; }
+	stand
+	f "$TH" MODULE; MODS=$WERT
+	systemctl stop "lisbon-thema@$TH.target" $(feld "$TH" UNITS) $(feld "$TH" SPERRE) 2>/dev/null
+	AN=$(ohne "$TH" "$AN")
+	schreibe_aktiv; schreibe_module
+	systemctl daemon-reload
+	udevadm control --reload
+	echo "Thema $TH aus (geladene Module bleiben bis zum Neustart: ${MODS:--})"
+}
+
+case "${1:-status}" in
+	status) cmd_status ;;
+	liste) cmd_liste ;;
+	themen) stand; echo "$AN" ;;
+	setze) shift; cmd_setze "$R/etc/lisbon/profil" "$@" ;;
+	einmal) shift; cmd_setze "$R/etc/lisbon/profil.einmal" "$@" ;;
+	an) cmd_an "${2:-}" ;;
+	aus) cmd_aus "${2:-}" ;;
+	wache) cmd_wache "${2:-}" "${3:-}" ;;
+	start) cmd_start ;;
+	ok) cmd_ok ;;
+	ok-warten) cmd_ok_warten ;;
+	sauber) cmd_sauber ;;
+	generator) cmd_generator "${2:?}" "${3:-}" ;;
+	*) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

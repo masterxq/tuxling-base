@@ -1,0 +1,90 @@
+[Unit]
+Description=lisbon: start the cellular modem (eccci, file service for the modem NV)
+Documentation=file:/usr/lib/lisbon/modem/lisbon-modem
+# udev loads the module eccci through the device alias of the modem node; with it /dev/ccci_monitor and the
+# port nodes appear (60-lisbon-modem.rules makes device units of them). lisbon-mdinit starts the modem, serves the
+# file service (lisbon-modem-fsd) and the modem RPCs and reports READY as soon as the modem is READY. From then on the
+# AT channel (WWAN port /dev/wwan0at0) belongs to ModemManager; flight mode, packet service set-up and SMS storage are
+# done by the plugin mtk-eccci. Whether the radio transmits is the setting "Mobile network" of NetworkManager (WWANEnabled).
+# SIM cards (see lisbon-modem): ExecStartPre decides the mode (default multiplexer, dualsim=aus: single SIM
+# over the WWAN port), after READY lisbon-mdinit sets up the 27.010 multiplexer on /dev/ttyCCCI0, keeps it, finds
+# the inserted cards and checks the slots after every card report of the modem; ExecStartPost switches the WWAN port and
+# assigns roles and network interfaces.
+# No default dependencies: the theme target is not to wait for the modem (start time of the user interface).
+DefaultDependencies=no
+# The file service needs /dev/ccci_fs; eccci creates all nodes only at the end of its probe.
+BindsTo=dev-ccci_monitor.device
+Requires=dev-ccci_fs.device
+After=dev-ccci_monitor.device dev-ccci_fs.device local-fs.target systemd-tmpfiles-setup.service lisbon-modem-nv.service
+# lisbon-modem-karten.path: card inserted or removed (see there)
+Wants=lisbon-modem-nv.service ModemManager.service lisbon-modem-karten.path
+Before=ModemManager.service shutdown.target
+Conflicts=shutdown.target
+# Do not restart a modem that goes into the exception again after every start every 10 s (5 starts in 10 min).
+# The limit counts restarts by hand too. The service does not stay off for ever afterwards: lisbon-modem-wieder
+# tries again after 15 min (and so on, as long as the service fails at the limit).
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+OnFailure=lisbon-modem-wieder.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+# "+": without the hardening below (writes the module parameter wwan_at and /var/lib/lisbon-modem/karten, triggers udev)
+ExecStartPre=+/usr/lib/lisbon/modem/lisbon-modem modus start
+ExecStart=/usr/lib/lisbon/modem/lisbon-mdinit run
+ExecStartPost=+/usr/lib/lisbon/modem/lisbon-modem modus nach
+# READY comes seconds after the start (dual SIM: up to 40 s more for the SIM check and the multiplexer); if the
+# modem hangs before it, systemd restarts
+TimeoutStartSec=120
+# Power-off order (AT+EPOF, then the stop with the flight mode flag), up to 15 s for the AT answer
+TimeoutStopSec=45
+KillMode=mixed
+# Modem exception (return 4), end of the file service (1), multiplexer failed (5, single SIM afterwards) or
+# crash: restart. 2 = the NV copy is missing
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=2
+# Log (also of the file service) in the journal: journalctl -u lisbon-modem
+StandardOutput=journal
+StandardError=journal
+RuntimeDirectory=lisbon-modem
+RuntimeDirectoryMode=0755
+# mux-fehler has to survive the automatic restart (it is gone on stop/start and a start of the phone)
+RuntimeDirectoryPreserve=restart
+
+# Hardening: lisbon-mdinit and lisbon-modem-fsd process data of the modem. They need only the ccci nodes,
+# the NV working copy and /run/lisbon-modem; root without capabilities (the nodes and files belong to root).
+DevicePolicy=closed
+DeviceAllow=char-ccci rw
+DeviceAllow=char-ccci_fsm rw
+# Dual SIM: AT tty of the driver and the channels of the multiplexer (n_gsm)
+DeviceAllow=char-ttyCCCI rw
+DeviceAllow=char-gsmtty rw
+# The modem NV carries the owners and modes of Android (directories 0770 for foreign IDs): the
+# file service needs access past the file modes, otherwise the modem stops in its NVRAM code at the start.
+# CAP_NET_ADMIN: n_gsm can be attached to a tty only with it.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN CAP_NET_ADMIN
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/lisbon-modem
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077

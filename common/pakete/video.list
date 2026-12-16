@@ -1,0 +1,9 @@
+# Video (docs/video.md): hardware decoders through GStreamer (v4l2codecs in plugins-bad, version of the package source
+# tuxling; detiling of MM21 through GStreamer GL and Mesa), software fallback libav. A VA-API driver belongs to the
+# device (devices/<codename>/pakete/tuxling/eigene.list). Plasma Mobile does not pull these packages itself.
+gstreamer1.0-plugins-bad
+gstreamer1.0-gl
+gstreamer1.0-libav
+# checks and encoding from the command line (VA-API with -hwaccel vaapi), vainfo shows the VA profiles
+ffmpeg
+vainfo

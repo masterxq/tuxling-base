@@ -1,0 +1,5 @@
+# Fingerprint: the standard way of the distribution. fprintd (D-Bus net.reactivated.Fprint) for user interface and
+# settings, pam_fprintd for login and screen lock. The device brings the driver of the sensor
+# (lisbon: libfprint with the driver lisbonfpc of the package source tuxling); without a sensor in ohne.list of the device.
+fprintd
+libpam-fprintd

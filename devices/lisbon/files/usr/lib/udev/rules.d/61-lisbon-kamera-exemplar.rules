@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Calibration of the camera modules (theme kamera): as soon as an EEPROM (at24, module) appears as nvmem,
+# start lisbon-kamera-exemplar.service (runs once per start and reads both modules).
+ACTION=="add", SUBSYSTEM=="nvmem", DRIVERS=="at24", TAG+="systemd", ENV{SYSTEMD_WANTS}+="lisbon-kamera-exemplar.service"
+# Sensors with OTP (macro, ultra wide): as soon as the nvmem of the sensor driver appears (name <sensor>-otp<n>, parent
+# with the driver <sensor>), start the instance of this sensor.
+ACTION=="add", SUBSYSTEM=="nvmem", KERNEL=="s5k5e9-otp[0-9]*", DRIVERS=="s5k5e9", TAG+="systemd", ENV{SYSTEMD_WANTS}+="lisbon-kamera-exemplar@s5k5e9.service"
+ACTION=="add", SUBSYSTEM=="nvmem", KERNEL=="s5k4h7-otp[0-9]*", DRIVERS=="s5k4h7", TAG+="systemd", ENV{SYSTEMD_WANTS}+="lisbon-kamera-exemplar@s5k4h7.service"

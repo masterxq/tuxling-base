@@ -1,0 +1,15 @@
+[Unit]
+Description=lisbon: Startprofil anwenden (Modulsperren, Ladelisten, Wache)
+Documentation=file:/usr/lib/lisbon/lisbon-profil
+DefaultDependencies=no
+Before=systemd-modules-load.service systemd-udevd.service systemd-udev-trigger.service sysinit.target shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/etc/lisbon-rootfs
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/lisbon/lisbon-profil start
+
+[Install]
+WantedBy=sysinit.target

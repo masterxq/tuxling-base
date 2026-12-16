@@ -1,0 +1,12 @@
+BESCHREIBUNG="NFC (PN557 ueber nxp-nci, neard); an/aus ueber rfkill und neard"
+# nxp_nci_i2c loads through its device alias and pulls nfc, nci and nxp_nci. neard offers the device over
+# D-Bus (org.neard), nfctool (neard-tools) for checks. The MT6382 (theme anzeige) gives the 26 MHz clock only
+# while the chip requests it.
+MODULE="nfc nci nxp_nci nxp_nci_i2c"
+LADEN=""
+UNITS="neard.service"
+SPERRE=""
+BRAUCHT=""
+WACHE=0
+STAND=bereit
+FUNK=1

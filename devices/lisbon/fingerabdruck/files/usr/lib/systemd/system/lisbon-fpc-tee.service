@@ -1,0 +1,43 @@
+# Fingerprint: TEE service of the manufacturer (theme fingerabdruck, docs/fingerabdruck.md). Without the runtime from the
+# stock data (/run/lisbon-stock/fingerabdruck) the chain does not start.
+[Unit]
+Description=Fingerabdruck: TEE-Dienst
+ConditionPathExists=/run/lisbon-stock/fingerabdruck/vendor/bin/mcDriverDaemon
+ConditionPathExists=/usr/lib/lisbon/fingerabdruck/wurzel/lisbon/bin/lisbon-fpc-bridge
+Requires=dev-mobicore.device dev-mobicore\x2duser.device
+After=dev-mobicore.device dev-mobicore\x2duser.device
+
+[Service]
+Type=simple
+ExecStart=/bin/busybox sh /lisbon/tee-start
+Restart=on-failure
+RestartSec=3
+# Runtime root: from the image only mount points and the own parts (/lisbon); busybox (busybox-static), bionic (/system) and
+# the vendor parts (/vendor) read-only from the stock data. Own /dev, no network, no capabilities.
+RootDirectory=/usr/lib/lisbon/fingerabdruck/wurzel
+BindReadOnlyPaths=/run/lisbon-stock/fingerabdruck/system:/system /run/lisbon-stock/fingerabdruck/vendor:/vendor /usr/bin/busybox:/bin/busybox
+MountAPIVFS=yes
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+StateDirectory=lisbon-fpc lisbon-fpc/data lisbon-fpc/persist
+StateDirectoryMode=0700
+RuntimeDirectory=lisbon-fpc lisbon-fpc/props
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+BindPaths=/var/lib/lisbon-fpc/data:/data /var/lib/lisbon-fpc/persist:/mnt/vendor/persist
+BindPaths=/run/lisbon-fpc/props:/run/lisbon-props /run/lisbon-fpc
+DeviceAllow=/dev/mobicore rw
+DeviceAllow=/dev/mobicore-user rw
+BindPaths=/dev/mobicore /dev/mobicore-user

@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# systemd generator: turns the choice of lisbon-profil into units (theme targets, masked units of the deselected
+# themes, default.target). Runs before all units and at every daemon-reload; writes only to the generator folders.
+exec /usr/lib/lisbon/lisbon-profil generator "$1" "$2"

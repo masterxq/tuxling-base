@@ -1,0 +1,26 @@
+# Fingerprint: before fprintd starts, aligns its list of fingers with the templates of the sensor (docs/fingerabdruck.md):
+# fingers the sensor no longer knows (new TEE firmware, discarded template store) are deleted in fprintd,
+# templates without an owner in the sensor.
+[Unit]
+Description=Fingerabdruck: Abgleich fprintd <-> Sensor
+ConditionPathExists=/usr/lib/lisbon/lisbon-fpc-abgleich
+Requires=lisbon-fpc-hal.service
+After=lisbon-fpc-hal.service
+Before=fprintd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/lisbon/lisbon-fpc-abgleich /run/lisbon-fpc/bridge.sock /var/lib/fprint
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/fprint
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes

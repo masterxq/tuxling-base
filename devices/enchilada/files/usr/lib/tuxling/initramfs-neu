@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Rebuild the initramfs of the newest kernel and write the boot image of the active slot from it
+# (zz-qcom-bootimg keeps the command line of the current boot image).
+set -e
+krel=$(linux-version list | tail -n1)
+update-initramfs -u -k "$krel"
+/etc/kernel/postinst.d/zz-qcom-bootimg "$krel"

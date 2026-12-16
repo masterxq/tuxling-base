@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lisbon-stock-laden <device> <target> - unpacks the stock data from the partition vendor_boot_<slot> to <target>
+# (/run/lisbon-stock). Called by the initramfs (init, stock_laden); also runs on the PC (tests/start/initramfs).
+# The partition is only read (lisbon-stock). Unpacking goes to <target>.neu; only when head, checksum and all
+# entries are right, it replaces <target>. Output: the head lines (stock=, komponenten=, ...).
+# Returns 0 unpacked, 1 partition empty or invalid (nothing unpacked), 2 error while unpacking (discarded).
+set -u
+G=${1:?geraet}
+Z=${2:?ziel}
+kopf=$(lisbon-stock kopf "$G") || exit 1
+echo "$kopf"
+case "$(echo "$kopf" | sed -n 's/^kompression=//p')" in
+	xz) entp=xzcat ;;
+	*) entp=cat ;;
+esac
+rm -rf "$Z.neu"
+mkdir -p "$Z.neu" || exit 2
+# collect the return values of the pipeline members without pipefail (busybox ash and dash)
+rc=$( { { { lisbon-stock nutzlast "$G"; echo "n$?" >&3; } | { $entp; echo "e$?" >&3; } \
+	| { lisbon-stock auspacken "$Z.neu"; echo "a$?" >&3; } ; } 3>&1 1>&2; } | tr '\n' ' ')
+for t in n0 e0 a0; do
+	case " $rc " in
+		*" $t "*) ;;
+		*) echo "Auspacken gescheitert (${rc% }), verworfen" >&2; rm -rf "$Z.neu"; exit 2 ;;
+	esac
+done
+rm -rf "$Z"
+mv "$Z.neu" "$Z" || exit 2
+chmod 755 "$Z"
+echo "ausgepackt nach $Z"

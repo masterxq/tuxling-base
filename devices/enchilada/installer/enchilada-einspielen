@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# enchilada-einspielen <wurzel> - root file system archive (tar.gz on stdin, from build/mobian.sh) into the
+# mounted root file system <wurzel> of the OnePlus 6 (partition linux). Used by the installer image.
+#
+# The archive is unpacked next to the old system (<wurzel>/tuxling-neu); only when it is complete (marker
+# etc/lisbon-rootfs and systemd present) the old system goes away, so a broken transfer leaves the old system as it
+# was. Taken over from an old system (a clean installation creates the file system anew first): /home, /root, the SSH host keys and ERHALT_PFADE (folders are
+# merged into those of the archive, files replace those of the archive). Firmware extracted by droid-juicer is not
+# taken over: droid-juicer runs again on the first start and takes it from the partitions.
+# Output on stdout; on failure the last line is "FEHLER: <grund>", exit code 1.
+set -u
+W=${1:-}
+[ -n "$W" ] && [ -d "$W" ] || { echo "enchilada-einspielen <wurzel> < rootfs.tar.gz" >&2; exit 2; }
+ERHALT_PFADE="etc/machine-id etc/default/tuxling-sim etc/NetworkManager/system-connections
+	var/lib/NetworkManager/NetworkManager.state var/lib/systemd/rfkill var/lib/bluetooth var/lib/vigil"
+N=$W/tuxling-neu
+stirb() { echo "FEHLER: $*"; exit 1; }
+platz() { df -k "$W" | awk 'NR == 2 {printf "%d MiB free", $4 / 1024}'; }
+
+rm -rf "$N"; mkdir "$N" || stirb "$N cannot be created"
+echo "enchilada-einspielen: unpacking to /tuxling-neu ($(platz)) ..."
+gzip -dc | tar -x -p --numeric-owner -f - -C "$N"; rc=$?
+if [ $rc != 0 ] || [ ! -f "$N/etc/lisbon-rootfs" ] || [ ! -e "$N/usr/lib/systemd/systemd" ]; then
+	rm -rf "$N"; sync
+	stirb "archive incomplete (rc=$rc, marker or systemd missing); old system unchanged"
+fi
+alt=0
+[ -e "$W/etc/os-release" ] || [ -e "$W/usr/lib/systemd/systemd" ] && alt=1
+if [ $alt = 1 ]; then
+	for d in home root; do [ -d "$W/$d" ] && { rm -rf "${N:?}/$d"; mv "$W/$d" "$N/$d"; }; done
+	cp -a "$W"/etc/ssh/ssh_host_* "$N/etc/ssh/" 2>/dev/null
+	for p in $ERHALT_PFADE; do
+		if [ -d "$W/$p" ] && [ -d "$N/$p" ]; then cp -a "$W/$p/." "$N/$p/"
+		elif [ -d "$W/$p" ] || [ -s "$W/$p" ]; then mkdir -p "$N/${p%/*}"; rm -rf "${N:?}/$p"; cp -a "$W/$p" "$N/$p"
+		fi
+	done
+	echo "enchilada-einspielen: kept: /home, /root, SSH host keys, $(echo $ERHALT_PFADE | wc -w) paths"
+fi
+# old system away (everything but the new tree and lost+found), then the new one in place
+for e in "$W"/* "$W"/.[!.]* "$W"/..?*; do
+	[ -e "$e" ] || [ -L "$e" ] || continue
+	case "${e##*/}" in tuxling-neu|lost+found) continue ;; esac
+	rm -rf "$e" || stirb "${e##*/} cannot be removed; the new system is in /tuxling-neu"
+done
+for e in "$N"/* "$N"/.[!.]* "$N"/..?*; do
+	[ -e "$e" ] || [ -L "$e" ] || continue
+	mv "$e" "$W/" || stirb "${e##*/} not moved; the rest is in /tuxling-neu"
+done
+rmdir "$N"
+sync
+echo "enchilada-einspielen: installed: $(tr '\n' ' ' < "$W/etc/lisbon-rootfs")$(platz)"

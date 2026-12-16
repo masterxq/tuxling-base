@@ -1,0 +1,9 @@
+BESCHREIBUNG="Koerpernaehe SAR-Sensor SX9338 (IIO), Quelle der Funkabsenkung"
+# sx9338 loads through the OF alias of the node on I2C0. No service; the transmit power reduction will use it.
+MODULE="sx9338"
+LADEN=""
+UNITS=""
+SPERRE=""
+BRAUCHT=""
+WACHE=0
+STAND=bereit

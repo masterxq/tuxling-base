@@ -1,0 +1,12 @@
+[Unit]
+Description=lisbon: start succeeded (reset the start counter and the guard)
+# Waits until the start is complete and then 30 s more: that long the system has to have run with the active themes
+# (display, GPU, session). If it hangs before (watchdog restart), the guard stays armed and the
+# next start leaves the theme out; three such starts in a row and one start stays in the initramfs shell.
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/lisbon/lisbon-profil ok-warten
+
+[Install]
+WantedBy=multi-user.target

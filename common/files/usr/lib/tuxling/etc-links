@@ -1,0 +1,91 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Links in /etc to the files of the tuxling packages under /usr/share/tuxling/etc (for programs that read their
+# configuration only under /etc). Run by tuxling-common (postinst and dpkg trigger on /usr/share/tuxling/etc).
+#
+# - For every file /usr/share/tuxling/etc/<p> the link /etc/<p> -> /usr/share/tuxling/etc/<p> is created, unless
+#   something else is in its place (a copy of the administrator stays) or the link was created before and has been
+#   removed since (the administrator removed it on purpose). Created links are listed in /var/lib/tuxling/etc-links.
+# - A link whose file is no longer shipped is removed.
+#
+#   etc-links            apply
+#   etc-links --dry-run  only print what would change
+# Environment (tests): TUXLING_ROOT (prefix for all paths; no dpkg database is consulted then).
+set -u
+R=${TUXLING_ROOT:-}
+U=/usr/share/tuxling/etc
+LIST=$R/var/lib/tuxling/etc-links
+DRY=0
+[ "${1:-}" != --dry-run ] || DRY=1
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+
+say() { echo "tuxling etc-links: $*"; }
+run() { if [ $DRY = 1 ]; then say "would: $*"; else "$@"; fi; }
+
+# paths of all installed packages (once)
+if [ -z "$R" ]; then
+	cat /var/lib/dpkg/info/*.list 2>/dev/null | LC_ALL=C sort -u > "$T/owned"
+else
+	: > "$T/owned"
+fi
+# remove empty parent directories (below /etc or /usr) that no package owns
+tidy() {
+	d=${1%/*}
+	while :; do
+		case $d in /etc|/usr|/usr/*/*|/etc/*) ;; *) break ;; esac
+		[ "$d" != /etc ] && [ "$d" != /usr ] || break
+		[ -d "$R$d" ] && [ -z "$(ls -A "$R$d")" ] || break
+		! grep -qxF "$d" "$T/owned" || break
+		run rmdir "$R$d" || break
+		d=${d%/*}
+	done
+}
+listed() { [ -f "$LIST" ] && grep -qxF "$1" "$LIST"; }
+list_add() { listed "$1" || { [ $DRY = 1 ] || echo "$1" >> "$LIST"; }; }
+list_del() { [ $DRY = 1 ] || [ ! -f "$LIST" ] || { grep -vxF "$1" "$LIST" > "$LIST.new"; mv "$LIST.new" "$LIST"; }; }
+link() {   # link <path in /etc> <target>: replace atomically
+	run mkdir -p "$(dirname "$R$1")"
+	run ln -sfn "$2" "$R$1.tuxling-new"
+	run mv -Tf "$R$1.tuxling-new" "$R$1"
+}
+
+[ $DRY = 1 ] || mkdir -p "$(dirname "$LIST")"
+
+# 1. links to the shipped files
+if [ -d "$R$U" ]; then
+	(cd "$R$U" && find . ! -type d | sed 's|^\./||' | LC_ALL=C sort) | while read -r q; do
+		p=/etc/$q; f=$R$p
+		if [ -L "$f" ] && [ "$(readlink "$f")" = "$U/$q" ]; then
+			list_add "$p"
+			continue
+		fi
+		if [ -L "$f" ] && [ -L "$R$U/$q" ] && [ "$(readlink "$f")" = "$(readlink "$R$U/$q")" ]; then
+			# the same link made by hand earlier (e.g. a mask to /dev/null): take it over
+			:
+		elif [ -L "$f" ] && [ -L "$R$U/$q" ] && case $(readlink "$f") in /usr/lib/systemd/*|/lib/systemd/*) true ;; *) false ;; esac; then
+			# a unit link of systemctl or deb-systemd-helper (enabled unit) that our mask replaces
+			:
+		elif [ -e "$f" ] || [ -L "$f" ]; then
+			continue   # a file of the administrator
+		elif listed "$p"; then
+			continue   # removed by the administrator
+		fi
+		link "$p" "$U/$q"
+		list_add "$p"
+	done
+fi
+
+# 2. links whose file is gone
+if [ -f "$LIST" ]; then
+	for p in $(cat "$LIST"); do
+		f=$R$p q=${p#/etc/}
+		[ ! -e "$R$U/$q" ] && [ ! -L "$R$U/$q" ] || continue
+		if [ -L "$f" ] && [ "$(readlink "$f")" = "$U/$q" ]; then
+			run rm -f "$f"
+			tidy "$p"
+		fi
+		list_del "$p"
+	done
+fi
+exit 0

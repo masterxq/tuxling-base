@@ -1,0 +1,10 @@
+# Device values for /usr/lib/tuxling/alltag-waechter/alltag-waechter.py; own values in /etc/default/tuxling-alltag
+# (same keys, read after this file). Meaning of the keys: head of alltag-waechter.py.
+# Wakeup interrupts: WLAN copy engines and IPA (mobile data), power and volume-down key of the PM8998 PON, RTC alarm
+IRQ_network='^WLAN_CE_|^ipa$'
+IRQ_input='^pm8941_pwrkey$|^pm8941_resin$'
+IRQ_timer='^pm8xxx_rtc_alarm$'
+PROCESSES='rmtfs pd-mapper tqftpserv q6voiced'
+PACKAGES='linux-image-{release}'
+SOUND_CARD='OnePlus 6'
+BATTERY=bq27411-0

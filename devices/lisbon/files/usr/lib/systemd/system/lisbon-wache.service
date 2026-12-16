@@ -1,0 +1,12 @@
+[Unit]
+Description=lisbon: note an orderly shutdown (way back of the themes)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/usr/lib/lisbon/lisbon-profil sauber
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=Everyday watcher: records faults of sleep, wakeup, display, crashes and battery
+After=systemd-journald.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/lib/tuxling/alltag-waechter/alltag-waechter.py
+Restart=always
+RestartSec=10
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+# Device values for /usr/lib/tuxling/usb-gadget and /usr/lib/tuxling/rechnername; own values in /etc/default/tuxling-usb
+# (same keys, read after this file).
+USB_MANUFACTURER=OnePlus
+USB_PRODUCT="enchilada Linux"
+# USB device controller of the gadget (first one in /sys/class/udc if missing)
+USB_UDC=a600000.usb
+# host name the image ships; replaced by tuxling-<last 4 characters of the serial number>
+IMAGE_HOSTNAME=enchilada

@@ -1,0 +1,6 @@
+# enchilada: first start (SSH host keys, file capabilities); the image carries neither
+enable lisbon-erststart.service
+# Plasma Login (with its alias display-manager.service)
+enable plasmalogin.service
+# update through tuxling-installer right after the installation
+enable tuxling-installer-update.service

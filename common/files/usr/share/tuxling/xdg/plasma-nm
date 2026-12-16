@@ -1,0 +1,4 @@
+# The hotspot switch takes ap0 (soft AP role of gen4m next to wlan0); plasma-nm puts ap0 under NetworkManager only
+# for the time of the hotspot (91-lisbon-ap0.conf).
+[General]
+HotspotDevice=ap0

@@ -1,0 +1,8 @@
+# Device values for /usr/lib/tuxling/usb-gadget and /usr/lib/tuxling/rechnername; own values in /etc/default/tuxling-usb
+# (same keys, read after this file).
+USB_MANUFACTURER=Motorola
+USB_PRODUCT="lisbon Linux"
+# USB device controller of the gadget (first one in /sys/class/udc if missing)
+USB_UDC=11201000.usb
+# host name the image ships; replaced by tuxling-<last 4 characters of the serial number>
+IMAGE_HOSTNAME=lisbon

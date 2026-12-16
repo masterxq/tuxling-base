@@ -1,0 +1,4 @@
+# Fixed name for the display card (mediatek-drm); the card numbers depend on the load order.
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="mediatek-drm", SYMLINK+="dri/lisbon-anzeige"
+# GPU limit 735 MHz (above it VSRAM needs a tracking that does not exist yet; docs/gpu.md)
+SUBSYSTEM=="devfreq", KERNEL=="13040000.gpu", ACTION=="add", ATTR{max_freq}="735000000"

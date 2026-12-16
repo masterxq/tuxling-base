@@ -1,0 +1,5 @@
+# Splash screen of tuxling (/usr/share/plasma/look-and-feel/org.tuxling.splash); a choice in the settings
+# (~/.config/ksplashrc) takes precedence.
+[KSplash]
+Engine=KSplashQML
+Theme=org.tuxling.splash

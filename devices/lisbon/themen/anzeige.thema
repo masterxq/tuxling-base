@@ -1,0 +1,7 @@
+BESCHREIBUNG="Anzeige ueber mediatek-drm (MT6382-Bruecke), Helligkeit, Touch"
+MODULE=""
+LADEN=""
+UNITS="lisbon-anzeige.service"
+BRAUCHT=""
+WACHE=1
+STAND=bereit

@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lisbon-status - short overview of the device (read-only).
+echo "== System"
+echo "$(. /etc/os-release; echo "$PRETTY_NAME") | Kernel $(uname -r) | Stand $(cat /etc/lisbon-rootfs 2>/dev/null | tr '\n' ' ')"
+echo "Kerne online: $(cat /sys/devices/system/cpu/online) von $(cat /sys/devices/system/cpu/possible) | Laufzeit $(cut -d' ' -f1 /proc/uptime) s"
+echo "== Profil"
+/usr/lib/lisbon/lisbon-profil status
+/usr/lib/lisbon/lisbon-profil wache | sed 1d
+echo "== Start"
+systemd-analyze 2>&1 | head -3
+echo "fehlgeschlagene Units: $(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ' ')"
+echo "== Anzeige/GPU"
+for c in /sys/class/drm/card[0-9]; do [ -e "$c" ] && echo "${c##*/}: $(basename "$(readlink -f $c/device/driver)")"; done
+/usr/lib/lisbon/anzeige status 2>/dev/null
+for r in /sys/class/drm/renderD*; do [ -e "$r" ] && echo "${r##*/}: $(basename "$(readlink -f $r/device/driver)")"; done
+[ -e /sys/class/devfreq/13040000.gpu ] && echo "GPU-Takt $(cat /sys/class/devfreq/13040000.gpu/cur_freq) Hz, Grenze $(cat /sys/class/devfreq/13040000.gpu/max_freq) Hz"
+echo "Sitzung: $(loginctl list-sessions --no-legend 2>/dev/null | tr -s ' ' | tr '\n' ';') kwin=$(pidof kwin_wayland || echo -) plasmashell=$(pidof plasmashell || echo -)"
+journalctl -b -t lisbon-sitzung -o cat 2>/dev/null | tail -2
+echo "== Module der Themen"
+lsmod | awk 'NR>1 {print $1}' | grep -E "$(for f in /usr/lib/lisbon/themen/*.thema; do ( MODULE=; . $f; echo $MODULE ); done | tr -s ' \n' '|' | sed 's/^|//; s/|$//')" | tr '\n' ' '; echo
+echo "== Funk"
+rfkill 2>/dev/null || echo "kein rfkill-Geraet"
+echo "== Temperatur"
+for z in /sys/class/thermal/thermal_zone*; do [ -e "$z/temp" ] && printf '%s=%s ' "$(cat $z/type)" "$(cat $z/temp 2>/dev/null)"; done; echo
+echo "== Kernel-Meldungen (Warnungen und schlimmer, letzte 15)"
+dmesg --level=emerg,alert,crit,err,warn 2>/dev/null | tail -15

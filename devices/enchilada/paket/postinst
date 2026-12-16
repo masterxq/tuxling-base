@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+case "$1" in
+configure)
+	/usr/lib/tuxling/presets tuxling-enchilada
+	# first installation: default.target stays the one of systemd (graphical.target)
+	[ -n "$2" ] || rm -f /etc/systemd/system/default.target
+	if [ -d /run/systemd/system ]; then
+		systemctl daemon-reload || true
+		udevadm control --reload || true
+	fi
+	;;
+esac
+exit 0

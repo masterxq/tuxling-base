@@ -1,0 +1,135 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# installer-update - update right after an installation, through tuxling-installer on the PC.
+#
+# The installer writes /var/lib/tuxling/installer/update.conf (key=value: port, host, token, upgrade yes|no, apps,
+# components, debs <name>:<sha256> ...) and, after the phone has started, offers an HTTP proxy on the USB network of this phone.
+# This script finds the installer (host from the file, else the neighbours on usb0), takes the time of the PC when
+# the clock is off, runs apt through the proxy (update, upgrade if asked for, the chosen apps and the .deb files the
+# installer serves) and reports every step to the installer. Debian components that a chosen app needs (contrib,
+# non-free) are added to the package sources first, for the mirror and suite of /etc/apt/sources.list. It runs once: the file is removed afterwards whatever
+# the result, so without the installer the phone keeps the state of the image (updates then through apt or
+# Discover).
+#
+# Interface with the installer (same port as the proxy, every request with token=<token>):
+#   GET  /tuxling/hello                            answer "tuxling-installer <unix time of the PC>"
+#   POST /tuxling/status?step=<s>&percent=<n>      body: one line of text; steps start, update, upgrade, install,
+#                                                  done, failed
+#   GET  /tuxling/debs/<name>                      the .deb file
+# Tests on the PC: TUXLING_UPDATE_DIR instead of /var/lib/tuxling/installer, TUXLING_APT_HELPER instead of
+# /usr/lib/apt/apt-helper, TUXLING_APT_DIR instead of /etc/apt, apt-get from PATH.
+set -u
+D=${TUXLING_UPDATE_DIR:-/var/lib/tuxling/installer}
+HELPER=${TUXLING_APT_HELPER:-/usr/lib/apt/apt-helper}
+C=$D/update.conf
+APTDIR=${TUXLING_APT_DIR:-/etc/apt}
+WARTEN=${TUXLING_UPDATE_WARTEN:-600}
+[ -f "$C" ] || exit 0
+export LC_ALL=C
+wert() { sed -n "s/^$1=//p" "$C" | head -n 1; }
+PORT=$(wert port) HOST=$(wert host) TOKEN=$(wert token) UPGRADE=$(wert upgrade) APPS=$(wert apps) DEBS=$(wert debs) KOMPONENTEN=$(wert components)
+ende() { rm -rf "$C" "$D/debs"; rmdir "$D" 2>/dev/null; exit "$1"; }
+case "$PORT" in ''|*[!0-9]*) echo "installer-update: invalid port"; ende 1 ;; esac
+case "$TOKEN" in ''|*[!0-9a-f]*) echo "installer-update: invalid token"; ende 1 ;; esac
+case "$HOST$APPS" in *[!0-9A-Za-z.:\ +-]*) echo "installer-update: invalid host or app name"; ende 1 ;; esac
+for k in $KOMPONENTEN; do
+	case "$k" in contrib|non-free) ;; *) echo "installer-update: invalid component $k"; ende 1 ;; esac
+done
+
+# anfrage <host> <method> <path> [<body>]: one HTTP/1.0 request, the answer on stdout
+anfrage() {
+	timeout 10 bash -c 'exec 3<>"/dev/tcp/$0/$1" || exit 1
+		printf "%s %s HTTP/1.0\r\nHost: %s\r\nContent-Length: %d\r\n\r\n%s" "$2" "$3" "$0" "${#4}" "$4" >&3
+		cat <&3' "$1" "$PORT" "$2" "$3" "${4:-}"
+}
+
+# melde <step> <percent> <text>: progress for the installer (best effort)
+melde() {
+	echo "installer-update: $1 $2% $3"
+	anfrage "$INST" POST "/tuxling/status?token=$TOKEN&step=$1&percent=$2" "$(printf '%s' "$3" | tr -d '\r\n' | cut -c1-400)" > /dev/null 2>&1
+}
+
+# find the installer: the host from the file, else every neighbour on usb0 (the PC has asked for an address there)
+INST=
+t0=$(date +%s)
+while [ -z "$INST" ]; do
+	for h in $HOST $(ip -4 neigh show dev usb0 2>/dev/null | awk '{print $1}'); do
+		a=$(anfrage "$h" GET "/tuxling/hello?token=$TOKEN" 2>/dev/null) || continue
+		zeit=$(printf '%s\n' "$a" | sed -n 's/^tuxling-installer \([0-9]\+\).*/\1/p' | tail -n 1)
+		[ -n "$zeit" ] && { INST=$h; break; }
+	done
+	[ -n "$INST" ] && break
+	if [ $(($(date +%s) - t0)) -ge "$WARTEN" ]; then
+		echo "installer-update: no installer on the USB network within $WARTEN s, the phone keeps the state of the image"
+		ende 0
+	fi
+	sleep 5
+done
+d=$((zeit - $(date +%s)))
+if [ "${d#-}" -gt 300 ]; then
+	date -s "@$zeit" > /dev/null && echo "installer-update: clock set from the PC (was off by $d s)"
+fi
+melde start 0 "connected to the installer"
+
+P="http://$INST:$PORT/"
+APT=(apt-get -q -o "Acquire::http::Proxy=$P" -o "Acquire::https::Proxy=$P" -o Acquire::Retries=3
+	-o Acquire::http::Pipeline-Depth=0 -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o APT::Status-Fd=3)
+export DEBIAN_FRONTEND=noninteractive
+
+# apt status lines (dlstatus:/pmstatus:<x>:<percent>:<text>) to the installer, at most one per percent and second
+fortschritt() {
+	local schritt=$1 alt=-1 t=0 z p text
+	while IFS= read -r z; do
+		case "$z" in dlstatus:*|pmstatus:*) ;; *) continue ;; esac
+		p=$(printf '%s' "$z" | cut -d: -f3 | cut -d. -f1)
+		text=$(printf '%s' "$z" | cut -d: -f4-)
+		[ "$p" = "$alt" ] && continue
+		[ "$(date +%s)" -gt "$t" ] || continue
+		alt=$p t=$(date +%s)
+		melde "$schritt" "${p:-0}" "$text"
+	done
+}
+
+# lauf <step> <apt arguments...>
+lauf() {
+	local s=$1
+	shift
+	"${APT[@]}" "$@" 3> >(fortschritt "$s")
+}
+
+fehler() {
+	melde failed 100 "$1"
+	ende 1
+}
+
+if [ -n "$KOMPONENTEN" ]; then
+	# same mirror and suite as the first Debian line of sources.list
+	q=$(sed -n 's/^deb  *\(\[[^]]*\]  *\)\{0,1\}\([^ ]*\)  *\([^ ]*\) .*/\2 \3/p' "$APTDIR/sources.list" 2>/dev/null | head -n 1)
+	[ -n "$q" ] || fehler "no Debian source in $APTDIR/sources.list for the components $KOMPONENTEN"
+	mkdir -p "$APTDIR/sources.list.d"
+	echo "deb $q $KOMPONENTEN" > "$APTDIR/sources.list.d/debian-components.list"
+fi
+lauf update update || fehler "apt-get update failed"
+if [ "$UPGRADE" = yes ]; then
+	lauf upgrade -y --with-new-pkgs upgrade || fehler "apt-get upgrade failed"
+fi
+PAKETE=()
+for a in $APPS; do PAKETE+=("$a"); done
+if [ -n "$DEBS" ]; then
+	mkdir -p "$D/debs"
+	for x in $DEBS; do
+		n=${x%%:*} s=${x#*:}
+		case "$n" in *.deb) ;; *) fehler "invalid package file $n" ;; esac
+		case "$n$s" in */*|*[!0-9A-Za-z._+~:-]*) fehler "invalid package file $n" ;; esac
+		melde install 0 "fetching $n"
+		"$HELPER" -o APT::Sandbox::User=root download-file "${P}tuxling/debs/$n?token=$TOKEN" "$D/debs/$n" "SHA256:$s" \
+			> /dev/null || fehler "$n not fetched"
+		PAKETE+=("$D/debs/$n")
+	done
+fi
+if [ ${#PAKETE[@]} -gt 0 ]; then
+	lauf install -y --no-install-recommends install "${PAKETE[@]}" || fehler "apt-get install ${APPS:-} failed"
+fi
+apt-get -q clean
+melde done 100 "up to date${APPS:+, installed: $APPS}${DEBS:+, own packages: $(echo "$DEBS" | wc -w)}"
+ende 0

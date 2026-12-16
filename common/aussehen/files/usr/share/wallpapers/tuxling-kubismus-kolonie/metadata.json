@@ -1,0 +1,12 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "masterxq"
+            }
+        ],
+        "Id": "tuxling-kubismus-kolonie",
+        "License": "CC-BY-SA-4.0",
+        "Name": "tuxling Kubismus-Kolonie"
+    }
+}

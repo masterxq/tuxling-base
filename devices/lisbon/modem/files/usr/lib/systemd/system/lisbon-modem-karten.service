@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Takes over a new set of cards (lisbon-modem karten-wechsel, triggered by lisbon-modem-karten.path): waits for the
+# end of a call, assigns cards, roles and network interfaces anew, restarts ModemManager and aligns the
+# NetworkManager profiles.
+[Unit]
+Description=lisbon: take over an inserted or removed SIM card
+Documentation=file:/usr/lib/lisbon/modem/lisbon-modem
+After=lisbon-modem.service ModemManager.service NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/lisbon/modem/lisbon-modem karten-wechsel
+TimeoutStartSec=70min
+StandardOutput=journal
+StandardError=journal

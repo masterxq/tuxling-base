@@ -1,0 +1,9 @@
+# Session, the same for every user interface. The login is with the user interface in pakete/oberflaeche/<name>.list
+# (Plasma Login).
+# xdg-open, xdg-mime
+xdg-utils
+# update-desktop-database (dpkg trigger on /usr/share/applications) writes mimeinfo.cache; GIO (Firefox, GTK apps)
+# finds programs for MIME types and URL schemes (sgnl:, tel:, mailto:) only through it, not from the .desktop files
+desktop-file-utils
+# Vulkan drivers of Mesa (PanVK, Turnip); come like the rest of Mesa from the package source tuxling
+mesa-vulkan-drivers

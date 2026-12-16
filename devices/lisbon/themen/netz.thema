@@ -1,0 +1,8 @@
+BESCHREIBUNG="NetworkManager (verwaltet WLAN und Mobilfunk, nicht das USB-Netz)"
+MODULE=""
+LADEN=""
+UNITS="NetworkManager.service"
+SPERRE="NetworkManager-dispatcher.service NetworkManager-wait-online.service"
+BRAUCHT=""
+WACHE=0
+STAND=bereit

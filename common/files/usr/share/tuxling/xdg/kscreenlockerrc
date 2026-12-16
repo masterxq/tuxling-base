@@ -1,0 +1,4 @@
+# Plasma Login logs in automatically at the start (/usr/lib/plasmalogin/plasmalogin.conf.d/50-tuxling.conf); the lock service in KWin locks the
+# session at the start already, before the user interface appears. Telephony, SMS and alarm clock run already then.
+[Daemon]
+LockOnStart=true

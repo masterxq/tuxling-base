@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Same active local user as the other Lisbon system actions.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("verb") == "start" &&
+        subject.user == "mobian" && subject.local && subject.active &&
+        /^lisbon-modem-datensim@[12]:[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}[.]service$/.test(action.lookup("unit"))) {
+        return polkit.Result.YES;
+    }
+});

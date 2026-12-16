@@ -1,0 +1,7 @@
+# measuring and checking tools
+mesa-utils
+kmscube
+libdrm-tests
+libinput-tools
+drm-info
+systemd-bootchart

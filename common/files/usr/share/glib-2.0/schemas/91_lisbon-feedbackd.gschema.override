@@ -1,0 +1,5 @@
+# Sources that may raise alarm events (call, alarm clock) above notifications in feedbackd and break through the
+# profile "silent" (hint important). Plasma Mobile reports notifications under the desktop entry of the app, else
+# under the notifyrc name; other sources stay at notification priority (feedbackd +pd1).
+[org.sigxcpu.feedbackd]
+allow-important=['org.sigxcpu.FbdAlertSlider', 'org.kde.plasmashell', 'org.kde.plasma.dialer', 'plasma-dialer', 'org.kde.kclock', 'org.kde.kclockd', 'kclockd']

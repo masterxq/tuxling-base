@@ -1,0 +1,10 @@
+[Unit]
+Description=lisbon: keep WLAN active in the sleep (%i)
+# Started by the switch "keep WLAN active in the sleep" (Plasma Mobile, WLAN > More) as lisbon-wlan-schlaf@an or
+# @aus. The polkit rule /usr/share/polkit-1/rules.d/50-lisbon-wlan-schlaf.rules allows the start without a password only
+# to the user mobian in an active local session and only for these two instances.
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/lisbon/wlan-schlaf %i

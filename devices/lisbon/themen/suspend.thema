@@ -1,0 +1,12 @@
+BESCHREIBUNG="Bereitschaft (deep ueber die SPM-Firmware) ueber systemd-logind und die Oberflaeche"
+# No service of its own: systemctl suspend or the user interface (PowerDevil after idling) go through logind and
+# systemd-sleep; the drivers do the work before and after themselves (docs/suspend.md). "mem" is deep
+# (mem_sleep_default=deep in the boot image), s2idle without a running SPM firmware. If the theme is off, the
+# sleep targets are masked: logind reports CanSuspend=na, the user interface offers no suspend.
+MODULE=""
+LADEN=""
+UNITS=""
+SPERRE="sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target"
+BRAUCHT=""
+WACHE=0
+STAND=bereit

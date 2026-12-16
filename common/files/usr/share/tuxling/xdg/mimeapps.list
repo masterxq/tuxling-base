@@ -1,0 +1,43 @@
+# Default apps for Plasma Mobile (videos and music Haruna, pictures Koko, PDF Okular, web Firefox,
+# folders Dolphin). The own choice of the user is in ~/.config/mimeapps.list and wins.
+[Default Applications]
+video/mp4=org.kde.haruna.desktop
+video/x-matroska=org.kde.haruna.desktop
+video/webm=org.kde.haruna.desktop
+video/quicktime=org.kde.haruna.desktop
+video/x-msvideo=org.kde.haruna.desktop
+video/vnd.avi=org.kde.haruna.desktop
+video/mpeg=org.kde.haruna.desktop
+video/ogg=org.kde.haruna.desktop
+video/mp2t=org.kde.haruna.desktop
+video/3gpp=org.kde.haruna.desktop
+video/x-flv=org.kde.haruna.desktop
+video/x-ms-wmv=org.kde.haruna.desktop
+audio/mpeg=org.kde.haruna.desktop
+audio/mp4=org.kde.haruna.desktop
+audio/aac=org.kde.haruna.desktop
+audio/flac=org.kde.haruna.desktop
+audio/x-flac=org.kde.haruna.desktop
+audio/ogg=org.kde.haruna.desktop
+audio/x-vorbis+ogg=org.kde.haruna.desktop
+audio/opus=org.kde.haruna.desktop
+audio/x-opus+ogg=org.kde.haruna.desktop
+audio/x-wav=org.kde.haruna.desktop
+audio/wav=org.kde.haruna.desktop
+audio/x-matroska=org.kde.haruna.desktop
+image/jpeg=org.kde.koko.desktop
+image/png=org.kde.koko.desktop
+image/gif=org.kde.koko.desktop
+image/webp=org.kde.koko.desktop
+image/heif=org.kde.koko.desktop
+image/heic=org.kde.koko.desktop
+image/avif=org.kde.koko.desktop
+image/bmp=org.kde.koko.desktop
+image/tiff=org.kde.koko.desktop
+image/svg+xml=org.kde.koko.desktop
+application/pdf=org.kde.mobile.okular_pdf.desktop
+x-scheme-handler/http=firefox-esr.desktop
+x-scheme-handler/https=firefox-esr.desktop
+text/html=firefox-esr.desktop
+application/xhtml+xml=firefox-esr.desktop
+inode/directory=org.kde.dolphin.desktop

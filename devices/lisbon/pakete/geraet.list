@@ -1,0 +1,5 @@
+# Packages only for lisbon (Moto G60s), in addition to common/pakete. One package per line, # = comment.
+# "Start Android" (/usr/lib/lisbon/android-starten): question and error message with kdialog
+kdialog
+# runtime root of the fingerprint (lisbon-fpc-*.service): static busybox, bound in as /bin/busybox
+busybox-static

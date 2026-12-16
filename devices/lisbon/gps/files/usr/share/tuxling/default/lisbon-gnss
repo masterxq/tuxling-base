@@ -1,0 +1,3 @@
+# Defaults of lisbon-gnss-konfiguration.service; own values in /etc/lisbon/gnss.conf (same keys, read after this file).
+# Enable BeiDou alongside GPS, Galileo and GLONASS.
+LISBON_GNSS_BEIDOU=true

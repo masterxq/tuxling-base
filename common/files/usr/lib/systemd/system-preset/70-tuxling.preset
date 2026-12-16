@@ -1,0 +1,9 @@
+# tuxling: shared base system
+# USB network to the PC (tuxling-usb-gadget.service is pulled in by 60-tuxling-usb.rules) and host name
+enable tuxling-rechnername.service
+enable systemd-networkd.service
+enable systemd-resolved.service
+# enabled together with systemd-networkd; only slows the start down
+disable systemd-networkd-wait-online.service
+# everyday watcher (records faults of everyday use; off: systemctl disable --now tuxling-alltag-waechter)
+enable tuxling-alltag-waechter.service

@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Environment of the graphical session (systemd environment generator of the user manager, environment.d(5)). Holds
+# for every login: Plasma takes over the environment of the user manager at its start.
+# - Without panfrost (theme gpu off or in fallback) Mesa renders in software (llvmpipe), Chromium content without the GPU.
+# - KWIN_DRM_DEVICES (KWin): the display card mediatek-drm (udev link /dev/dri/lisbon-anzeige).
+# Settings: defaults /usr/share/tuxling/default/lisbon-sitzung, override /etc/default/lisbon-sitzung
+# (LISBON_SITZUNG_RENDERER=soft, KWIN_DRM_DEVICES=/dev/dri/cardN).
+LISBON_SITZUNG_RENDERER= KWIN_DRM_DEVICES=
+for f in /usr/share/tuxling/default/lisbon-sitzung /etc/default/lisbon-sitzung; do [ -r $f ] && . $f; done
+if [ -z "$KWIN_DRM_DEVICES" ] && [ -e /dev/dri/lisbon-anzeige ]; then
+	KWIN_DRM_DEVICES=$(readlink -f /dev/dri/lisbon-anzeige)
+fi
+[ -n "$KWIN_DRM_DEVICES" ] && echo "KWIN_DRM_DEVICES=$KWIN_DRM_DEVICES"
+gpu=0
+for r in /sys/class/drm/renderD*; do
+	[ "$(basename "$(readlink -f "$r/device/driver" 2>/dev/null)")" = panfrost ] && gpu=1
+done
+[ $gpu = 1 ] || [ -n "$LISBON_SITZUNG_RENDERER" ] || LISBON_SITZUNG_RENDERER=soft
+if [ "$LISBON_SITZUNG_RENDERER" = soft ]; then
+	echo LIBGL_ALWAYS_SOFTWARE=1
+	echo QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu
+fi
+logger -t lisbon-sitzung "KWIN_DRM_DEVICES=${KWIN_DRM_DEVICES:--} Renderer=${LISBON_SITZUNG_RENDERER:-gl}" 2>/dev/null
+exit 0

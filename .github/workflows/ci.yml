@@ -1,0 +1,68 @@
+# Builds the packages of every commit (tuxling-common and one tuxling-<device> per phone, ./build.sh) on an arm64
+# runner and checks them: all packages carry the version of the commit and each device package depends on exactly
+# that version of tuxling-common. A push to main then publishes all packages of the run in one step to the APT
+# registry codeberg.org/tuxling (reusable workflow registry of pocket-debs: upload, check of the signed index,
+# removal of the older version). Pull requests are built and checked only.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Shell syntax
+        run: |
+          bash -n build.sh
+          bash -n build/packages.sh
+          for f in devices/*/package.sh; do bash -n "$f"; done
+      - name: Build
+        id: build
+        run: |
+          ./build.sh
+          echo "version=$(cat out/VERSION)" >> "$GITHUB_OUTPUT"
+      - name: Check
+        run: |
+          set -eu
+          cd out
+          v=$(cat VERSION)
+          sha256sum -c SHA256SUMS
+          [ -f "tuxling-common_${v}_all.deb" ]
+          for d in ../devices/*/; do
+            d=$(basename "$d")
+            p=$(ls "tuxling-${d}_${v}"_*.deb)
+            dpkg-deb -f "$p" Depends | grep -qF "tuxling-common (= $v)"
+            [ "$(dpkg-deb -f "$p" Protected)" = yes ]
+          done
+          [ "$(ls ./*.deb | wc -l)" = "$(( $(ls -d ../devices/*/ | wc -l) + 1 ))" ]
+          for p in ./*.deb; do
+            echo "### $(dpkg-deb -f "$p" Package) $(dpkg-deb -f "$p" Version) ($(dpkg-deb -f "$p" Architecture))" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tuxling-base_${{ steps.build.outputs.version }}
+          path: out/*.deb
+          if-no-files-found: error
+
+  registry:
+    needs: build
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    uses: masterxq/pocket-debs/.github/workflows/registry.yml@main
+    with:
+      artefakte: 'tuxling-base_*'
+    secrets:
+      CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}

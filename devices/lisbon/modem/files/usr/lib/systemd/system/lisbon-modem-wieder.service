@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Second attempt for the modem: lisbon-modem.service calls this unit when it fails (OnFailure). It sets
+# a one-time timer of 15 min; that resets the start limit and restarts the modem - but only if
+# the service is still failed then (a running service or one stopped by hand stays as it is).
+# If the timer runs already, creating it fails and the one stays.
+[Unit]
+Description=lisbon: start the cellular modem again later after repeated failed starts
+Documentation=file:/usr/lib/lisbon/modem/lisbon-modem
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/bin/systemd-run --quiet --collect --unit=lisbon-modem-wieder-wecker --on-active=15min \
+	/bin/sh -c 'systemctl is-failed --quiet lisbon-modem.service || exit 0; systemctl reset-failed lisbon-modem.service; systemctl start --no-block lisbon-modem.service'

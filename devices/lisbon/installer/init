@@ -1,0 +1,125 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Init of the installer image (lisbon). Started by lk from boot_<s> of the slot being installed; speaks fastboot over
+# USB (lisbon-fastboot on FunctionFS, USB ID 22b8:2e80 like the bootloader, serial number = androidboot.serialno,
+# getvar is-userspace = yes). All work is done on request of the installer on the PC (lisbon-installer-oem).
+# Every block device is set read-only first; lisbon-schreiben, lisbon-stock-schreiben, lisbon-gpt and lisbon-super
+# lift the flag only for their target. A USB-ACM shell runs on ttyGS0.
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+/bin/busybox mkdir -p /proc /sys /dev /tmp /run /etc /sbin /usr/bin /usr/sbin /root /mnt
+/bin/busybox --install -s
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || { mount -t tmpfs tmpfs /dev; mdev -s; }
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+mount -t configfs configfs /sys/kernel/config 2>/dev/null
+hostname tuxling-installer
+echo 'export PS1="installer:\w# "' > /etc/profile
+
+LOG=/tmp/init.log
+CMDLINE=$(cat /proc/cmdline)
+val() { for w in $CMDLINE; do case "$w" in "$1"=*) echo "${w#*=}"; return 0 ;; esac; done; return 1; }
+log() {
+	m="LISBON-INSTALLER [$(cut -d' ' -f1 /proc/uptime)] $*"
+	echo "$m" >> $LOG
+	echo "$m" > /dev/kmsg 2>/dev/null
+}
+tty() { [ -c /dev/tty0 ] && echo "$*" > /dev/tty0 2>/dev/null; }
+
+SLOT=$(lisbon-slot) || SLOT=""
+SERIAL=$(val androidboot.serialno) || SERIAL=""
+case "$SERIAL" in ''|*[!A-Za-z0-9]*) SERIAL=tuxling-installer ;; esac
+log "start kernel=$(uname -r) slot=${SLOT:-?} version=$(cat /etc/lisbon-installer-version 2>/dev/null)"
+tty ""
+tty "######## tuxling-installer  Slot ${SLOT:-?} ########"
+
+# UFS: wait for the partition table (asynchronous scan), then everything read-only
+i=0
+while [ $i -lt 60 ]; do
+	ls /sys/class/block 2>/dev/null | grep -q '^sd' && grep -qs '^PARTNAME=userdata$' /sys/class/block/*/uevent && break
+	usleep 500000; i=$((i + 1))
+done
+n=0
+for b in /sys/class/block/*; do
+	d=${b##*/}
+	case "$d" in loop*|ram*|zram*) continue ;; esac
+	[ -b /dev/$d ] && blockdev --setro /dev/$d 2>>$LOG && n=$((n + 1))
+done
+log "ufs setro=$n"
+[ -c /dev/mapper/control ] || insmod /lib/lisbon-dm/dm-mod.ko 2>>$LOG
+
+# fastboot buffers (download, upload, stream chunk): up to two transfers of max-download-size
+FB=/run/fastboot
+mkdir -p $FB
+mount -t tmpfs -o mode=0700,size=640m tmpfs $FB
+
+G=/sys/kernel/config/usb_gadget/g1
+gadget() {
+	mkdir -p $G || return 1
+	echo 0x22b8 > $G/idVendor
+	echo 0x2e80 > $G/idProduct
+	mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409
+	echo motorola > $G/strings/0x409/manufacturer
+	echo "tuxling installer" > $G/strings/0x409/product
+	echo "$SERIAL" > $G/strings/0x409/serialnumber
+	echo fastboot > $G/configs/c.1/strings/0x409/configuration
+	mkdir -p $G/functions/ffs.fastboot /dev/usb-ffs/fastboot || return 1
+	mount -t functionfs fastboot /dev/usb-ffs/fastboot || return 1
+	ln -s $G/functions/ffs.fastboot $G/configs/c.1/ || return 1
+	mkdir -p $G/functions/acm.usb0 && ln -s $G/functions/acm.usb0 $G/configs/c.1/
+	return 0
+}
+fastboot_start() {
+	rm -f $FB/bereit
+	lisbon-fastboot -f /dev/usb-ffs/fastboot -d $FB -h /bin/lisbon-installer-oem -s "$SERIAL" -p lisbon \
+		>> /tmp/fastboot.log 2>&1 &
+	FBPID=$!
+	i=0
+	while [ ! -e $FB/bereit ] && [ $i -lt 50 ]; do usleep 100000; i=$((i + 1)); done
+}
+FBPID=
+if gadget; then
+	fastboot_start
+	i=0
+	while [ $i -lt 60 ]; do
+		UDC=$(ls /sys/class/udc 2>/dev/null | head -n1)
+		[ -n "$UDC" ] && break
+		usleep 500000; i=$((i + 1))
+	done
+	if [ -n "$UDC" ] && echo "$UDC" > $G/UDC 2>>$LOG; then
+		log "usb $UDC fastboot pid=$FBPID"
+		tty "USB    fastboot ready (serial number as in the bootloader)"
+	else
+		log "FEHLER usb: kein UDC"
+		tty "USB    ERROR: no UDC"
+	fi
+else
+	log "FEHLER gadget"
+	tty "USB    ERROR: gadget not created"
+fi
+tty "The phone waits for tuxling-installer on the PC."
+
+# shell on ttyGS0 (USB-ACM)
+(
+	while true; do
+		[ -c /dev/ttyGS0 ] && setsid sh -c 'exec sh -l </dev/ttyGS0 >/dev/ttyGS0 2>&1'
+		sleep 1
+	done
+) &
+
+# without the USB function there is nothing to serve; init must not end
+[ -n "$FBPID" ] || while true; do sleep 3600; done
+# the fastboot service must not stay away: restart it (the USB function keeps its descriptors only while ep0 is open,
+# so the gadget is unbound and bound again)
+while true; do
+	wait $FBPID 2>/dev/null
+	log "lisbon-fastboot beendet, Neustart"
+	sleep 1
+	echo "" > $G/UDC 2>/dev/null
+	fastboot_start
+	[ -n "${UDC:-}" ] && echo "$UDC" > $G/UDC 2>>$LOG
+done

@@ -1,0 +1,4 @@
+# lisbon: the root directory is the folder /mobian in the rootfs (area behind userdata or of the own slot in super as
+# the dm device lisbon-super, else userdata); the initramfs mounts it writable (rw,noatime) and keeps all other
+# block devices read-only. Therefore there is no entry for / here.
+# The rootfs as a whole when needed: mount "$(awk '$2 == "/" {print $1}' /proc/mounts | tail -n1)" /mnt

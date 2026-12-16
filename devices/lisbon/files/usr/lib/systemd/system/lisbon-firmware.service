@@ -1,0 +1,18 @@
+[Unit]
+Description=lisbon: provide the calibration data from the own partitions
+Documentation=file:/usr/lib/lisbon/firmware-holen
+# The drivers load the calibration data (nvdata, nvcfg) with request_firmware() from /usr/lib/firmware/updates, gen4m and
+# the sensor hub already when udev loads them at the cold start; therefore before the device events are triggered.
+# Firmware of the manufacturer comes from the stock data (/run/lisbon-stock/firmware).
+# If everything is there, the service ends after a few milliseconds.
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=systemd-udev-trigger.service systemd-modules-load.service sysinit.target shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/etc/lisbon-rootfs
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=TMPDIR=/run
+ExecStart=/usr/lib/lisbon/firmware-holen

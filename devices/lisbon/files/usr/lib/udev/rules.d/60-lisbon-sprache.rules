@@ -1,0 +1,4 @@
+# Hostless_Speech (PCM 8) belongs to the speech service ccci-speech, not to PipeWire. If the service keeps it open (in
+# a call), the card would count as busy for PipeWire otherwise: a WirePlumber starting meanwhile would not get
+# the card and could no longer deselect the call profile.
+SUBSYSTEM=="sound", KERNEL=="pcmC*D8[pc]", ATTRS{id}=="mt6785mt6359", ENV{ACP_IGNORE}="1"

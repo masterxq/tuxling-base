@@ -1,0 +1,59 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# gesten-parameter [<hub-device>]
+# Passes the parameters of the gesture detection (thresholds, times) from the stock data
+# (/run/lisbon-stock/sensoren, component sensor-einstellungen of the installer) to the sensor hub (lisbon-scp-hub,
+# attribute gesture_config). Without the stock data the hub works with the defaults of its firmware. Called by udev
+# when the hub driver binds; the driver sends the blocks again after every start of the SCP.
+# Block format per gesture: the fields in the order of the file, each aligned to its size (f = float, I = 32 bit,
+# B = 8 bit, H = 16 bit, Q = 64 bit, ? = bool), as 32-bit words.
+import glob
+import json
+import struct
+import sys
+
+DATEI = "/run/lisbon-stock/sensoren/mot_sensor_settings.json"
+BLOECKE = {
+	"chopchop": ("chopchop params", [("max_gyro_rotation", "f"), ("max_chop_duration_ms", "I"),
+					 ("first_accel_threshold", "f"), ("second_accel_threshold", "f"),
+					 ("min_magnitude_percentage", "f"), ("max_xy_percentage", "f"),
+					 ("gyroless", "?")]),
+	"camgest": ("camgest params", [("y_orient_down_thres", "f"), ("y_orient_up_thres", "f")]),
+	"glance": ("glance params", [("motion_threshold", "f"), ("cool_time", "Q"), ("gesture_allow", "H"),
+				    ("uncover_timeout", "Q")]),
+	"ltv": ("ltv params", [("min_accel_rotation", "f"), ("accel_fast_alpha", "f"), ("accel_slow_alpha", "f"),
+			       ("land_conv_cnt", "B"), ("min_accel_rotation_wake", "f"), ("non_accel_rotation_ff", "f"),
+			       ("rearm_non_rotation", "f"), ("rearm_min_accel_rotation", "f"),
+			       ("rearm_forced_accel_rotation", "f"), ("rearm_conv_cnt", "B"), ("raw_accel_margin", "f")]),
+}
+
+
+def block(felder, werte):
+	# natural alignment as in the C struct (struct without "=" aligns), end padded to 4 bytes
+	fmt = "@" + "".join(t for _, t in felder)
+	daten = struct.pack(fmt, *[werte[n] for n, _ in felder])
+	daten += bytes(-len(daten) % 4)
+	return struct.unpack("<%dI" % (len(daten) // 4), daten)
+
+
+def main():
+	hubs = sys.argv[1:] or glob.glob("/sys/bus/platform/drivers/lisbon-scp-hub/*/gesture_config")
+	try:
+		with open(DATEI) as f:
+			einstellungen = json.load(f)
+	except FileNotFoundError:
+		return
+	for ziel in hubs:
+		if not ziel.endswith("/gesture_config"):
+			ziel = ziel.rstrip("/") + "/gesture_config"
+		for geste, (abschnitt, felder) in BLOECKE.items():
+			try:
+				woerter = block(felder, einstellungen[abschnitt])
+			except (KeyError, struct.error) as e:
+				print("gesten-parameter: %s: %s" % (geste, e), file=sys.stderr)
+				continue
+			with open(ziel, "w") as f:
+				f.write("%s %s\n" % (geste, " ".join("%#x" % w for w in woerter)))
+
+
+main()

@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Screenshot of the whole screen to Bilder/Bildschirmfotos: spectacle (Plasma, with its notification),
+# else grim (wlroots compositors).
+d="$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME")/Bildschirmfotos"
+mkdir -p "$d"
+f="$d/Bildschirmfoto_$(date +%Y%m%d_%H%M%S).png"
+if command -v spectacle >/dev/null 2>&1; then exec spectacle -b -f -o "$f"; fi
+exec grim "$f"

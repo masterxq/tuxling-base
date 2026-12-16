@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Ends the charger mode and goes on starting into the full system (in the initramfs, e.g. over the USB shell/telnet)
+echo usb > /tmp/charger-continue && echo "Lademodus: Weiterstart angefordert"

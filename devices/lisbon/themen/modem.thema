@@ -1,0 +1,11 @@
+BESCHREIBUNG="Mobilfunk (eccci, lisbon-mdinit, ModemManager); Funk an/aus ueber NetworkManager"
+# udev loads eccci through the device alias of the modem node. lisbon-modem.service starts the modem (flight mode) and
+# pulls ModemManager; ModemManager is in SPERRE so that it is masked without the theme.
+MODULE="eccci"
+LADEN=""
+UNITS="lisbon-modem.service"
+SPERRE="ModemManager.service lisbon-modem-nv.service"
+BRAUCHT="netz"
+WACHE=0
+STAND=bereit
+FUNK=1

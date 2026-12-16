@@ -1,0 +1,137 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Inner part of build.sh, runs in the build container (build/Dockerfile) as root:
+#   /src  this repository (read only)    /out  result folder
+# Environment: VERSION, SOURCE_DATE_EPOCH, DEVICES, UI (set by build.sh), HOST_UID/HOST_GID (owner of the results).
+set -euo pipefail
+S=/src
+CO=$S/common
+MAINT="masterxq <masterxq@users.noreply.github.com>"
+log() { echo "=== $(date +%H:%M:%S) packages: $*"; }
+W=$(mktemp -d /tmp/packages.XXXXXX)
+trap 'chown -R "$HOST_UID:$HOST_GID" /out 2>/dev/null || true' EXIT
+find /out -maxdepth 1 \( -name '*.deb' -o -name SHA256SUMS -o -name VERSION \) -delete
+
+# Package lists: one package per line or separated by blanks, # starts a comment; missing files do not count
+list() { for l; do [ ! -f "$l" ] || cat "$l"; done | sed -e 's/#.*//' | tr -s ' \t' '\n\n' | grep -v '^$' | LC_ALL=C sort -u || true; }
+ALL_WITHOUT=$(list "$S"/devices/*/ohne.list)
+SHARED=$(list "$CO"/pakete/*.list "$CO/pakete/oberflaeche/$UI.list" "$CO/pakete/tuxling/eigene.list")
+# common packages no device deselects -> tuxling-common; every other device brings the deselected ones itself
+C_DEPS=$(comm -23 <(echo "$SHARED") <(echo "$ALL_WITHOUT"))
+
+# tree <source> <target>: files with mode 755 (executable in the repository) or 644, folders 755, links as links;
+# shell scripts are checked with sh -n or bash -n
+tree() {
+	[ -d "$1" ] || return 0
+	mkdir -p "$2"
+	(cd "$1" && find . -mindepth 1 | LC_ALL=C sort) | while IFS= read -r f; do
+		f=${f#./}
+		if [ -L "$1/$f" ]; then
+			ln -sfn "$(readlink "$1/$f")" "$2/$f"
+		elif [ -d "$1/$f" ]; then
+			mkdir -p "$2/$f"
+		elif [ -x "$1/$f" ]; then
+			install -D -m 755 "$1/$f" "$2/$f"
+			case "$(head -c 64 "$2/$f" | head -n 1)" in
+			'#!/bin/sh'*) sh -n "$2/$f" ;;
+			'#!/bin/bash'*|'#!/usr/bin/bash'*) bash -n "$2/$f" ;;
+			esac
+		else
+			install -D -m 644 "$1/$f" "$2/$f"
+		fi
+	done
+}
+
+# package scripts from <folder> (preinst, postinst, prerm, postrm, triggers) to DEBIAN/
+scripts() {   # scripts <folder> <package tree>
+	local s
+	mkdir -p "$2/DEBIAN"
+	for s in preinst postinst prerm postrm; do
+		[ -f "$1/$s" ] || continue
+		install -m 755 "$1/$s" "$2/DEBIAN/$s"
+		sh -n "$2/DEBIAN/$s" || { echo "ERROR: $1/$s" >&2; exit 1; }
+	done
+	if [ -f "$1/triggers" ]; then install -m 644 "$1/triggers" "$2/DEBIAN/triggers"; fi
+}
+
+# commas <lines>: a Depends field
+commas() { grep -v '^$' | paste -sd, | sed 's/,/, /g'; }
+
+# deb <package tree> <name> <architecture> <depends> <description (first line)> [<further lines>] [<fields>]
+# <fields>: further control fields, one "<Field>: <value>" per line
+deb() {
+	local K=$1 n=$2 a=$3 d=$4 b=$5 l=${6:-} f=${7:-}
+	mkdir -p "$K/DEBIAN"
+	find "$K" -path "$K/DEBIAN" -prune -o -type d -exec chmod 755 {} +
+	find "$K" -path "$K/DEBIAN" -prune -o -type f -perm /022 -exec chmod go-w {} +
+	(cd "$K" && find . -path ./DEBIAN -prune -o -type f -print | LC_ALL=C sort | sed 's|^\./||' | xargs -r -d '\n' md5sum) > "$K/DEBIAN/md5sums"
+	[ -s "$K/DEBIAN/md5sums" ] || rm -f "$K/DEBIAN/md5sums"
+	{
+		echo "Package: $n"
+		echo "Source: tuxling-base"
+		echo "Version: $VERSION"
+		echo "Architecture: $a"
+		echo "Maintainer: $MAINT"
+		echo "Section: admin"
+		echo "Priority: optional"
+		[ -z "$d" ] || echo "Depends: $d"
+		[ -z "$f" ] || printf '%s\n' "$f"
+		echo "Installed-Size: $(du -sk --exclude=DEBIAN "$K" | cut -f1)"
+		echo "Description: $b"
+		[ -z "$l" ] || printf '%s\n' "$l" | sed 's/^/ /'
+	} > "$K/DEBIAN/control"
+	chmod 644 "$K/DEBIAN/control" "$K"/DEBIAN/md5sums 2>/dev/null || true
+	find "$K" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+	dpkg-deb --root-owner-group -Zxz --build "$K" "/out/${n}_${VERSION}_$a.deb" >/dev/null
+	log "$n $VERSION ($a): $(du -k "/out/${n}_${VERSION}_$a.deb" | cut -f1) KiB"
+}
+
+log "version $VERSION, devices: $(echo $DEVICES)"
+
+# ---- tuxling-common ----
+K=$W/common
+tree "$CO/files" "$K"
+tree "$CO/aussehen/files" "$K"
+# defaults of org.kde.breeze.mobile (wallpaper, splash); preinst diverts the Debian version with dpkg-divert
+install -D -m 644 "$CO/aussehen/breeze-mobile.defaults" \
+	"$K/usr/share/plasma/look-and-feel/org.kde.breeze.mobile/contents/defaults"
+scripts "$CO/paket" "$K"
+deb "$K" tuxling-common all "$(echo "$C_DEPS" | commas)" "tuxling: integration shared by all phones" \
+"Configuration, services and scripts of the tuxling phone system that every
+device uses (package sources, session, login, SSH, journal, appearance, USB
+network to the PC). Depends on the packages of the common package lists." \
+"Provides: mobile-usb-networking
+Conflicts: mobile-usb-networking
+Replaces: mobile-usb-networking"
+
+# ---- tuxling-<device> ----
+# devices/<device>/package.sh sets DEVICE_NAME and DEVICE_ARCH and defines
+#   device_build <work folder>      compile the helper programs of the device into the work folder
+#   device_package <package tree>   add everything besides files/ to the package tree (may use tree; B is the work
+#                                   folder of device_build, DE the folder of the device)
+for DEVICE in $DEVICES; do (
+	DE=$S/devices/$DEVICE
+	B=$W/build-$DEVICE; mkdir -p "$B"
+	. "$DE/package.sh"
+	case "$DEVICE_ARCH" in all|"$(dpkg --print-architecture)") ;;
+	*) echo "ERROR: tuxling-$DEVICE is $DEVICE_ARCH, this container is $(dpkg --print-architecture)" >&2; exit 1 ;;
+	esac
+	WITHOUT=$(list "$DE/ohne.list")
+	D_DEPS=$( { list "$DE"/pakete/*.list "$DE/pakete/tuxling/eigene.list"
+		comm -12 <(echo "$SHARED") <(echo "$ALL_WITHOUT") | comm -23 - <(echo "$WITHOUT"); } | grep -v '^$' | LC_ALL=C sort -u)
+	device_build "$B"
+	K=$W/device-$DEVICE
+	tree "$DE/files" "$K"
+	device_package "$K"
+	scripts "$DE/paket" "$K"
+	deb "$K" "tuxling-$DEVICE" "$DEVICE_ARCH" "$( { echo "tuxling-common (= $VERSION)"; echo "$D_DEPS"; } | commas)" \
+		"tuxling: integration of the $DEVICE_NAME" \
+"Configuration, services, scripts and helper programs of the tuxling phone
+system for this device. Depends on tuxling-common, the device packages
+and the kernel." \
+"Protected: yes"
+) done
+
+(cd /out && sha256sum ./*.deb | sed 's|\./||' > SHA256SUMS)
+echo "$VERSION" > /out/VERSION
+log "done: $(find /out -maxdepth 1 -name '*.deb' | wc -l) packages"

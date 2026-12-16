@@ -1,0 +1,6 @@
+# lisbon: control device of the modem driver eccci as a device unit (dev-ccci_monitor.device), so that
+# lisbon-modem.service can wait for it. udev loads eccci itself through the device alias of the modem node (mediatek,mt6785-ccci).
+SUBSYSTEM=="ccci_node", KERNEL=="ccci_monitor", TAG+="systemd"
+# File service port of the modem: lisbon-modem.service waits for it too (dev-ccci_fs.device). Without the file service
+# the modem never reaches READY.
+SUBSYSTEM=="ccci_node", KERNEL=="ccci_fs", TAG+="systemd"

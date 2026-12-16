@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Creates the locales de_DE, en_US and en_GB (UTF-8) below /usr/lib/locale if they are missing.
+# locales-all owns these paths, its files are excluded through dpkg.cfg.d/lisbon-schlank: every update
+# of locales-all deletes the created files. The apt hook 80lisbon-locales calls the script after every dpkg run.
+for l in de_DE en_US en_GB; do
+	[ -e /usr/lib/locale/$l.utf8/LC_CTYPE ] && continue
+	localedef --no-archive -i $l -c -f UTF-8 $l.UTF-8 || echo "locales-erzeugen: $l.UTF-8 fehlgeschlagen" >&2
+done
+exit 0

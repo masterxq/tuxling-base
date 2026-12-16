@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Once after the installation: what does not belong into the image or gets lost when unpacking.
+# - create the SSH host keys (the image has none)
+# - restore the file capabilities from /var/lib/tuxling/caps.list (image build): busybox tar in the initramfs
+#   knows no extended attributes
+set -u
+ssh-keygen -A >/dev/null
+if [ -s /var/lib/tuxling/caps.list ] && command -v setcap >/dev/null; then
+	while read -r pfad caps; do
+		[ -n "$caps" ] && [ -e "/$pfad" ] || continue
+		setcap "$caps" "/$pfad" || echo "erststart: setcap $caps /$pfad gescheitert" >&2
+	done < /var/lib/tuxling/caps.list
+fi
+mkdir -p /var/lib/lisbon
+date '+%F %T' > /var/lib/lisbon/erststart

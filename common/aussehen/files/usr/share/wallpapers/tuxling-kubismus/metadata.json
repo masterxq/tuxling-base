@@ -1,0 +1,12 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "masterxq"
+            }
+        ],
+        "Id": "tuxling-kubismus",
+        "License": "CC-BY-SA-4.0",
+        "Name": "tuxling Kubismus"
+    }
+}

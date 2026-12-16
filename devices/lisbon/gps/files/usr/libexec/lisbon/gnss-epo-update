@@ -1,0 +1,106 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import hashlib
+import os
+from pathlib import Path
+import re
+import tempfile
+import time
+from urllib.request import HTTPRedirectHandler, build_opener
+
+
+SOURCE = "https://epodownload.mediatek.com"
+BLOCK_SIZE = 32 * 72
+MAX_SIZE = 30 * 4 * BLOCK_SIZE
+BLOCK_HOURS = 6
+NTP_EPOCH_DELTA = 2_208_988_800
+GPS_EPOCH = 315_964_800
+TAI_GPS_DELTA = 19
+
+
+class DirectDownload(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def download(name, limit):
+    with build_opener(DirectDownload()).open(f"{SOURCE}/{name}", timeout=20) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{name} exceeds the expected size")
+    return data
+
+
+def gps_hour():
+    now = int(time.time())
+    ntp_now = now + NTP_EPOCH_DELTA
+    expires = effective = offset = 0
+    for line in Path("/usr/share/zoneinfo/leap-seconds.list").read_text().splitlines():
+        if line.startswith("#@"):
+            expires = int(line[2:].split()[0])
+        fields = line.partition("#")[0].split()
+        if fields:
+            stamp, candidate = map(int, fields)
+            if effective < stamp <= ntp_now and candidate >= TAI_GPS_DELTA:
+                effective, offset = stamp, candidate
+    if not offset or ntp_now >= expires:
+        raise ValueError("GPS time unavailable")
+    return (now - GPS_EPOCH + offset - TAI_GPS_DELTA) // 3600
+
+
+def coverage_end(data, now):
+    if not data or len(data) > MAX_SIZE or len(data) % BLOCK_SIZE:
+        return 0
+    start = int.from_bytes(data[:3], "little")
+    end = start + len(data) // BLOCK_SIZE * BLOCK_HOURS
+    if not start <= now < end:
+        return 0
+    for offset, hour in zip(range(0, len(data), BLOCK_SIZE), range(start, end, BLOCK_HOURS)):
+        if int.from_bytes(data[offset:offset + 3], "little") != hour:
+            return 0
+    return end
+
+
+def update(cache):
+    dest = cache / "EPO.DAT"
+    try:
+        with dest.open("rb") as current:
+            old = current.read(MAX_SIZE + 1)
+    except FileNotFoundError:
+        old = b""
+
+    now = gps_hour()
+    old_end = coverage_end(old, now)
+    checksum = re.fullmatch(rb"([0-9a-fA-F]{32})[\x00\s]*", download("EPO.MD5", 128))
+    if not checksum:
+        raise ValueError("invalid MediaTek checksum file")
+    expected = checksum[1].decode("ascii").lower()
+    if old_end and hashlib.md5(old, usedforsecurity=False).hexdigest() == expected:
+        print("EPO cache is current")
+        return
+
+    data = download("EPO.DAT", MAX_SIZE)
+    if hashlib.md5(data, usedforsecurity=False).hexdigest() != expected:
+        raise ValueError("EPO data does not match the MediaTek checksum")
+    new_end = coverage_end(data, gps_hour())
+    if not new_end or new_end < old_end:
+        raise ValueError("EPO download has invalid or older coverage")
+
+    with tempfile.NamedTemporaryFile(dir=cache, delete=False) as staging:
+        try:
+            staging.write(data)
+            staging.flush()
+            os.fchmod(staging.fileno(), 0o644)
+            os.fsync(staging.fileno())
+            os.replace(staging.name, dest)
+        finally:
+            Path(staging.name).unlink(missing_ok=True)
+    print(f"Updated EPO cache ({len(data)} bytes)")
+
+
+if __name__ == "__main__":
+    try:
+        update(Path(os.environ["CACHE_DIRECTORY"]))
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"EPO update failed: {error}")

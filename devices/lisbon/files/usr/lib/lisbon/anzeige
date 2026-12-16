@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Display (theme anzeige): switches the DRM chain of the MT6382 driver on (parameter drm; until then
+# simpledrm shows the picture of the bootloader) and checks it:
+# card on, VBlank counter rises, source is not the timer fallback (debugfs dri/*/crtc-0/lisbon_status).
+# If the check fails, the theme stays off from the next start on (fallback, simpledrm); a hang
+# takes the same way back through the watchdog and the guard (lisbon-profil wache).
+# At the very first start it sets the brightness to a moderate value (steps of the backlight, 2/5); afterwards
+# KWin remembers it (kwinoutputconfig.json), systemd-backlight is masked for the backlight.
+# Usage: anzeige start|status
+P=/sys/module/mediatek_mt6382/parameters
+W=/var/lib/lisbon/wache
+log() { echo "anzeige: $*"; }
+status_zeile() { for st in /sys/kernel/debug/dri/*/crtc-0/lisbon_status; do [ -e "$st" ] && { head -1 "$st"; return 0; }; done; return 1; }
+
+helligkeit() {
+	[ -e /var/lib/lisbon/helligkeit-gesetzt ] && return 0
+	for b in /sys/class/backlight/*; do
+		[ -w "$b/brightness" ] || continue
+		max=$(cat "$b/max_brightness"); want=$((max * 2 / 5))
+		echo $want > "$b/brightness" && log "Helligkeit $want von $max (erster Start)"
+	done
+	mkdir -p /var/lib/lisbon && touch /var/lib/lisbon/helligkeit-gesetzt
+}
+
+start() {
+	helligkeit
+	[ -w $P/drm ] || { log "kein Schalter $P/drm, es bleibt bei simpledrm"; return 0; }
+	ls -d /sys/bus/spi/drivers/mediatek-mt6382/spi* >/dev/null 2>&1 || { log "MT6382-Bruecke nicht gebunden, es bleibt bei simpledrm"; return 0; }
+	case "$(cat $P/drm)" in 1|Y) log "DRM-Kette ist schon an" ;; *)
+		echo 0 > $P/drm_delay_ms 2>/dev/null
+		echo 1 > $P/drm || { log "FEHLER: Einschalten gescheitert"; return 1; }
+		log "DRM-Kette eingeschaltet" ;;
+	esac
+	i=0
+	while [ $i -lt 30 ]; do
+		sleep 0.5; i=$((i + 1))
+		l=$(status_zeile) || continue
+		# "enabled 1 hw_ready 1 vbl_src 0 (14008000.ovl) vbl_on 1 hits 12 (at enable 3) timer_hits 0"
+		en=$(echo "$l" | sed -n 's/^enabled \([01]\) .*/\1/p')
+		src=$(echo "$l" | sed -n 's/.* vbl_src \(-*[0-9]*\) .*/\1/p')
+		hits=$(echo "$l" | sed -n 's/.* hits \([0-9]*\) (at enable.*/\1/p')
+		at=$(echo "$l" | sed -n 's/.*(at enable \([0-9]*\)).*/\1/p')
+		th=$(echo "$l" | sed -n 's/.* timer_hits \([0-9]*\).*/\1/p')
+		[ "$en" = 1 ] && [ -n "$hits" ] && [ -n "$at" ] && [ "$hits" -gt "$at" ] || continue
+		if [ "$src" = -1 ] || [ "${th:-0}" -gt 0 ]; then
+			log "FEHLER: Karte an, aber VBlank nur ueber den Timer ($l)"
+			mkdir -p $W; echo "$(date '+%F %T') VBlank-Rueckfall auf den Timer: $l" > $W/anzeige.fallback
+			return 1
+		fi
+		log "bestaetigt nach $((i / 2)),$((i % 2 * 5)) s: $l"
+		return 0
+	done
+	log "FEHLER: keine Bestaetigung in 15 s (${l:-kein lisbon_status})"
+	mkdir -p $W; echo "$(date '+%F %T') keine Bestaetigung in 15 s: ${l:-kein lisbon_status}" > $W/anzeige.fallback
+	return 1
+}
+
+case "$1" in
+	start) start ;;
+	status) echo "drm=$(cat $P/drm 2>/dev/null || echo -) $(status_zeile || echo 'kein lisbon_status')" ;;
+	*) echo "Aufruf: $0 start|status" >&2; exit 2 ;;
+esac

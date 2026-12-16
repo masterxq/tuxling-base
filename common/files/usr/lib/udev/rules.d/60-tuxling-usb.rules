@@ -1,0 +1,3 @@
+# USB gadget as soon as a USB device controller is there; console as soon as the ACM port exists.
+SUBSYSTEM=="udc", ACTION=="add", TAG+="systemd", ENV{SYSTEMD_WANTS}+="tuxling-usb-gadget.service"
+SUBSYSTEM=="tty", KERNEL=="ttyGS0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="serial-getty@ttyGS0.service"

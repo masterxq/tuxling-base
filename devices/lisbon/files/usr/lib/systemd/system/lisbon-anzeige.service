@@ -1,0 +1,15 @@
+[Unit]
+Description=lisbon: switch the display to mediatek-drm and check it
+DefaultDependencies=no
+After=sys-kernel-debug.mount systemd-udevd.service lisbon-profil.service
+Wants=sys-kernel-debug.mount
+Before=plasmalogin.service shutdown.target
+Conflicts=shutdown.target
+# only when the MT6382 bridge is bound on the SPI bus (not in qemu)
+ConditionPathExistsGlob=/sys/bus/spi/drivers/mediatek-mt6382/spi*
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/lisbon/anzeige start
+TimeoutStartSec=40

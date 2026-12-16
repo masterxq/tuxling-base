@@ -1,0 +1,7 @@
+# Soft AP interface ap0 next to wlan0 (WCN3990, ath10k_snoc: station and AP at the same time on one channel) for the
+# hotspot during a WLAN connection. NetworkManager manages ap0 only while the hotspot runs
+# (91-lisbon-ap0.conf, /usr/share/tuxling/xdg/plasma-nm HotspotDevice=ap0).
+# WCN3990 has no MAC address of its own: ath10k picks a random one at every start and a new interface takes it.
+# ap0 gets a stable, locally administered address from bootmac instead (same hash of the serial number as wlan0,
+# prefix 06:00 instead of 02:00, so that the two differ); without bootmac it keeps the random one.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan0", DRIVERS=="ath10k_snoc", RUN+="/bin/sh -c 'a=$$(/usr/bin/bootmac --wlan --generate-only --prefix 0600) && /usr/sbin/iw dev wlan0 interface add ap0 type __ap addr $$a || /usr/sbin/iw dev wlan0 interface add ap0 type __ap'"

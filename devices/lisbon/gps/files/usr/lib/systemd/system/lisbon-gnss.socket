@@ -1,0 +1,15 @@
+[Unit]
+Description=lisbon: GNSS positions (NMEA) for geoclue
+# Whoever connects starts lisbon-gnss.service; it switches the receiver on only while somebody is connected
+# (geoclue connects when an application wants an exact location). Without the positioning engine from the
+# stock data (/run/lisbon-stock/gnss, docs/stock-daten.md) or without the host there is no socket.
+ConditionPathExists=/run/lisbon-stock/gnss/vendor/lib64/libmnl.so
+ConditionPathExists=/usr/lib/lisbon/gnss/wurzel/lisbon/lisbon-mnl-host
+
+[Socket]
+ListenStream=/run/lisbon-gnss/nmea.sock
+SocketUser=root
+SocketGroup=geoclue
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes

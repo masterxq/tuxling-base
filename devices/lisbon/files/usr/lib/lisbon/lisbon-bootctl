@@ -1,0 +1,267 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Reads and sets the A/B boot control (AOSP "bootloader_control", 32 bytes at offset 2048 of the partition misc).
+# Background: the bootloader takes one try off at every start of a slot while its successful_boot=0.
+# At 0 tries it switches to the other slot. It starts the bootable slot with the highest
+# priority. Linux lives on one of the two slots, Android on the other.
+#
+#   lisbon-bootctl status [file]                         read-only (default: partition misc)
+#   lisbon-bootctl get <slot> [file]                     read-only: "<priority> <tries> <successful>"
+#   lisbon-bootctl mark-successful <slot> --yes [file]   WRITES to misc (backup before)
+#   lisbon-bootctl set-active <slot> --yes [file]        WRITES to misc (backup before)
+#   lisbon-bootctl set-tries <slot> <n> --yes [file]     WRITES to misc (backup before)
+#
+# <slot>: a, b, laufend (the slot the system started from, androidboot.slot_suffix) or andere (the other slot).
+#
+# Fields as in the AOSP reference libboot_control (hardware/interfaces/boot/1.1/default/boot_control/
+# libboot_control.cpp, Apache-2.0; own implementation here, no code taken over):
+# - mark-successful (MarkBootSuccessful): successful_boot=1, tries_remaining=1, the priority stays.
+# - set-active (SetActiveBootSlot): target slot priority 15 and tries_remaining 6, successful_boot stays;
+#   verity_corrupted of the target slot is cleared if it is not the running slot; every other slot with
+#   priority 15 gets 14. In addition set-active sets slot_suffix to the target slot (the field is on the
+#   target slot after "fastboot set_active" as well; the bootloader chooses by priority).
+# - set-tries (own extension for kernel updates): successful_boot=0 and tries_remaining=<n> (0..7), the priority
+#   stays. The bootloader then takes one try off per start of this slot until mark-successful comes again.
+#
+# Structure (bootable/recovery/bootloader_message/include/bootloader_message/boot_control_definition.h, AOSP,
+# Apache-2.0): slot_suffix[4] magic(u32 'BCAB') version(u8) nb_slot:3/recovery_tries:3/merge_status:3 (2 bytes)
+# reserved(1) slot_info[4] of 2 bytes each (priority:4 tries_remaining:3 successful_boot:1 | verity_corrupted:1 ...)
+# reserved[8] crc32(le, IEEE over the first 28 bytes)
+#
+# Partition misc: /dev/disk/by-partlabel/misc, else a search through /sys/class/block/*/uevent (PARTNAME=misc).
+# If misc is read-only (initramfs), the tool opens the protection of partition and drive only for the
+# write and sets it again afterwards.
+# Environment (for tests on the PC): LISBON_BOOTCTL_SICHERUNG=<folder> (default /var/lib/lisbon),
+# LISBON_BOOTCTL_LAUFEND=a|b (running slot, default from /proc/cmdline).
+set -u
+OFF=2048
+SICH=${LISBON_BOOTCTL_SICHERUNG:-/var/lib/lisbon}
+
+die() { echo "fehler: $*" >&2; exit 1; }
+
+# find the partition misc (Mobian has udev; without udev through sysfs)
+find_misc() {
+	if [ -e /dev/disk/by-partlabel/misc ]; then readlink -f /dev/disk/by-partlabel/misc; return 0; fi
+	for u in /sys/class/block/*/uevent; do
+		[ -r "$u" ] || continue
+		if grep -qx 'PARTNAME=misc' "$u"; then
+			echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"; return 0
+		fi
+	done
+	return 1
+}
+
+# read 32 bytes as a decimal list
+read_bytes() { od -An -tu1 -v -j $OFF -N 32 "$1" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//'; }
+
+# CRC32 (IEEE, as zlib) over the first 28 bytes; pure shell arithmetic, runs with busybox ash and dash
+crc32() {
+	c=4294967295; k=0
+	for b in "$@"; do
+		[ $k -ge 28 ] && break
+		c=$(( c ^ b ))
+		j=0
+		while [ $j -lt 8 ]; do
+			if [ $(( c & 1 )) -eq 1 ]; then c=$(( (c >> 1) ^ 3988292384 )); else c=$(( c >> 1 )); fi
+			j=$((j + 1))
+		done
+		k=$((k + 1))
+	done
+	echo $(( c ^ 4294967295 ))
+}
+
+nth() { n=$1; shift; eval "echo \${$((n + 1))}"; }
+
+parse() {
+	set -- $BYTES
+	[ $# -eq 32 ] || die "konnte keine 32 Byte lesen"
+	MAGIC=$(( $(nth 4 "$@") | ($(nth 5 "$@") << 8) | ($(nth 6 "$@") << 16) | ($(nth 7 "$@") << 24) ))
+	[ $MAGIC -eq $((0x42414342)) ] || die "keine bootloader_control-Struktur (magic $(printf %x $MAGIC))"
+	STORED=$(( $(nth 28 "$@") | ($(nth 29 "$@") << 8) | ($(nth 30 "$@") << 16) | ($(nth 31 "$@") << 24) ))
+	CALC=$(crc32 "$@")
+	NSLOT=$(( $(nth 9 "$@") & 7 ))
+	SUFFIX=$(printf "\\$(printf %03o $(nth 0 "$@"))\\$(printf %03o $(nth 1 "$@"))")
+}
+
+show() {
+	set -- $BYTES
+	echo "aktiver suffix: $SUFFIX  version: $(nth 8 "$@")  slots: $NSLOT"
+	printf "crc gespeichert %08x berechnet %08x %s\n" $STORED $CALC "$([ $STORED -eq $CALC ] && echo ok || echo FALSCH)"
+	best=""; bp=0
+	for s in 0 1; do
+		b=$(nth $((12 + 2 * s)) "$@"); b2=$(nth $((13 + 2 * s)) "$@")
+		p=$((b & 15)); t=$(((b >> 4) & 7)); e=$(((b >> 7) & 1))
+		n=$(printf "\\$(printf %03o $((97 + s)))")
+		echo "slot $n: prioritaet=$p versuche=$t erfolgreich=$e verity_corrupted=$((b2 & 1))"
+		if [ $p -gt $bp ] && { [ $e -eq 1 ] || [ $t -gt 0 ]; }; then best=$n; bp=$p; fi
+	done
+	echo "naechster start (hoechste prioritaet, bootfaehig): ${best:-keiner}"
+}
+
+# replace byte <idx> of the list "$@" by <value>; result in LIST
+setb() {
+	si=$1; sv=$2; shift 2
+	LIST=""; i=0
+	for b in "$@"; do
+		[ $i -eq $si ] && b=$sv
+		LIST="${LIST:+$LIST }$b"; i=$((i + 1))
+	done
+}
+
+# write the crc into the bytes 28..31 of the list; result in LIST
+with_crc() {
+	C=$(crc32 "$@")
+	setb 28 $((C & 255)) "$@"; set -- $LIST
+	setb 29 $(((C >> 8) & 255)) "$@"; set -- $LIST
+	setb 30 $(((C >> 16) & 255)) "$@"; set -- $LIST
+	setb 31 $(((C >> 24) & 255)) "$@"
+}
+
+# open the write protection of partition and drive for the write (block devices only), set it again at the end
+RO_T=""; RO_G=""
+rw_zu() {
+	[ -z "$RO_T" ] || blockdev --setro "$RO_T" || echo "warnung: schreibschutz von $RO_T nicht wieder gesetzt" >&2
+	[ -z "$RO_G" ] || blockdev --setro "$RO_G" || echo "warnung: schreibschutz von $RO_G nicht wieder gesetzt" >&2
+	RO_T=""; RO_G=""
+}
+rw_auf() {
+	[ -b "$DEV" ] || return 0
+	n=$(basename "$(readlink -f "$DEV")")
+	t=/dev/$n
+	g=/dev/$(basename "$(dirname "$(readlink -f /sys/class/block/$n)")")
+	[ -b "$g" ] || die "laufwerk zu $t nicht gefunden"
+	trap rw_zu EXIT
+	if [ "$(blockdev --getro "$g")" != 0 ]; then blockdev --setrw "$g" || die "schreibschutz von $g nicht geoeffnet"; RO_G=$g; fi
+	if [ "$(blockdev --getro "$t")" != 0 ]; then blockdev --setrw "$t" || die "schreibschutz von $t nicht geoeffnet"; RO_T=$t; fi
+}
+
+# write the new list NEWB: backup, write, read back and compare
+commit() {
+	mkdir -p "$SICH" || die "sicherungsordner $SICH nicht anlegbar"
+	BK=$SICH/misc-bootctrl-$(date +%Y%m%d-%H%M%S)-$$.bin
+	[ ! -e "$BK" ] || die "sicherung $BK gibt es schon"
+	dd if="$DEV" of="$BK" bs=1 skip=$OFF count=32 2>/dev/null || die "sicherung fehlgeschlagen"
+	[ "$(od -An -tu1 -v "$BK" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')" = "$BYTES" ] || die "sicherung stimmt nicht mit dem gelesenen stand ueberein"
+	echo "sicherung: $BK"
+	OUT=""
+	for b in $NEWB; do OUT="$OUT$(printf '\\%03o' $b)"; done
+	rw_auf
+	printf "$OUT" | dd of="$DEV" bs=1 seek=$OFF count=32 conv=notrunc 2>/dev/null || die "schreiben fehlgeschlagen; sicherung: $BK"
+	sync
+	[ -b "$DEV" ] && blockdev --flushbufs "$DEV" 2>/dev/null
+	rw_zu
+	BYTES=$(read_bytes "$DEV"); parse
+	if [ "$BYTES" != "$NEWB" ] || [ $STORED -ne $CALC ]; then
+		die "zurueckgelesen weicht ab oder crc falsch! zurueckspielen: dd if=$BK of=$DEV bs=1 seek=$OFF conv=notrunc"
+	fi
+	echo "geschrieben und zurueckgelesen: ok"
+}
+
+# writing calls one after the other (markboot and "Start Android" can overlap)
+sperre() {
+	L=/run/lock/lisbon-bootctl.lock
+	command -v flock >/dev/null 2>&1 && [ -d /run/lock ] && [ -w /run/lock ] || return 0
+	exec 9>>"$L"
+	# busybox flock (initramfs) knows no -w: without waiting there
+	flock -w 30 9 2>/dev/null || flock -n 9 || die "anderer lisbon-bootctl-Aufruf haelt die Sperre"
+}
+
+# common start of the writing commands: SLOT IDX DEV BYTES
+prep_write() {
+	SLOT=${1:-}; YES=${2:-}
+	case "$SLOT" in
+	laufend|andere)
+		l=$(laufend)
+		[ -n "$l" ] || die "laufender slot unbekannt (androidboot.slot_suffix fehlt in /proc/cmdline)"
+		if [ "$SLOT" = laufend ]; then SLOT=$l; elif [ "$l" = a ]; then SLOT=b; else SLOT=a; fi ;;
+	esac
+	case "$SLOT" in a) IDX=0 ;; b) IDX=1 ;; *) die "slot a, b, laufend oder andere angeben" ;; esac
+	[ "$YES" = "--yes" ] || die "schreibt in die Partition misc; zur Bestaetigung --yes angeben"
+	DEV=${3:-}
+	if [ -z "$DEV" ]; then DEV=$(find_misc) || die "partition misc nicht gefunden"; fi
+	[ -e "$DEV" ] || die "$DEV fehlt"
+	sperre
+	BYTES=$(read_bytes "$DEV"); parse
+	[ $STORED -eq $CALC ] || die "crc stimmt schon vor der Aenderung nicht, breche ab"
+	[ $NSLOT -eq 2 ] || die "erwartet 2 slots, gefunden $NSLOT; breche ab"
+}
+
+laufend() {
+	if [ -n "${LISBON_BOOTCTL_LAUFEND:-}" ]; then echo "$LISBON_BOOTCTL_LAUFEND"; return; fi
+	case " $(cat /proc/cmdline 2>/dev/null) " in
+	*" androidboot.slot_suffix=_a "*|*" androidboot.slot=a "*) echo a ;;
+	*" androidboot.slot_suffix=_b "*|*" androidboot.slot=b "*) echo b ;;
+	*) echo "" ;;
+	esac
+}
+
+CMD=${1:-status}
+case "$CMD" in
+get)
+	case "${2:-}" in
+	laufend|andere)
+		l=$(laufend); [ -n "$l" ] || die "laufender slot unbekannt (androidboot.slot_suffix fehlt in /proc/cmdline)"
+		if [ "$2" = laufend ]; then G=$l; elif [ "$l" = a ]; then G=b; else G=a; fi ;;
+	a|b) G=$2 ;;
+	*) die "slot a, b, laufend oder andere angeben" ;;
+	esac
+	case "$G" in a) IDX=0 ;; *) IDX=1 ;; esac
+	DEV=${3:-}
+	if [ -z "$DEV" ]; then DEV=$(find_misc) || die "partition misc nicht gefunden"; fi
+	BYTES=$(read_bytes "$DEV"); parse
+	[ $STORED -eq $CALC ] || die "crc stimmt nicht"
+	set -- $BYTES
+	b=$(nth $((12 + 2 * IDX)) "$@")
+	echo "$((b & 15)) $(((b >> 4) & 7)) $(((b >> 7) & 1))"
+	;;
+status)
+	DEV=${2:-}
+	if [ -z "$DEV" ]; then DEV=$(find_misc) || die "partition misc nicht gefunden"; fi
+	BYTES=$(read_bytes "$DEV"); parse; echo "quelle: $DEV"; show
+	;;
+mark-successful)
+	prep_write "${2:-}" "${3:-}" "${4:-}"
+	set -- $BYTES
+	if [ $(( $(nth $((12 + 2 * IDX)) "$@") >> 7 )) -eq 1 ]; then echo "slot $SLOT ist schon als erfolgreich markiert, nichts geschrieben"; show; exit 0; fi
+	P=$((12 + 2 * IDX))
+	OLD=$(nth $P "$@")
+	setb $P $(( (OLD & 15) | (1 << 4) | 128 )) "$@"   # keep the priority, tries=1, successful=1
+	set -- $LIST; with_crc "$@"; NEWB=$LIST
+	commit
+	show
+	;;
+set-active)
+	prep_write "${2:-}" "${3:-}" "${4:-}"
+	OTH=$((1 - IDX)); CUR=$(laufend)
+	set -- $BYTES
+	T0=$(nth $((12 + 2 * IDX)) "$@"); T1=$(nth $((13 + 2 * IDX)) "$@"); O0=$(nth $((12 + 2 * OTH)) "$@")
+	setb $((12 + 2 * IDX)) $(( (T0 & 128) | (6 << 4) | 15 )) "$@"; set -- $LIST   # priority 15, tries 6, successful stays
+	[ "$CUR" = "$SLOT" ] || { setb $((13 + 2 * IDX)) $((T1 & 254)) "$@"; set -- $LIST; }   # verity_corrupted=0
+	[ $((O0 & 15)) -lt 15 ] || { setb $((12 + 2 * OTH)) $(( (O0 & 240) | 14 )) "$@"; set -- $LIST; }
+	setb 0 95 "$@"; set -- $LIST                       # '_'
+	setb 1 $((97 + IDX)) "$@"; set -- $LIST            # 'a' or 'b'
+	setb 2 0 "$@"; set -- $LIST
+	with_crc "$@"; NEWB=$LIST
+	if [ "$NEWB" = "$BYTES" ]; then echo "slot $SLOT ist schon aktiv (prioritaet 15, versuche 6), nichts geschrieben"; show; exit 0; fi
+	commit
+	show
+	;;
+set-tries)
+	N=${3:-}
+	case "$N" in [0-7]) ;; *) die "versuche 0..7 angeben" ;; esac
+	prep_write "${2:-}" "${4:-}" "${5:-}"
+	set -- $BYTES
+	P=$((12 + 2 * IDX))
+	OLD=$(nth $P "$@")
+	setb $P $(( (OLD & 15) | (N << 4) )) "$@"   # keep the priority, tries=N, successful=0
+	set -- $LIST; with_crc "$@"; NEWB=$LIST
+	if [ "$NEWB" = "$BYTES" ]; then echo "slot $SLOT hat schon versuche=$N erfolgreich=0, nichts geschrieben"; show; exit 0; fi
+	commit
+	show
+	;;
+*)
+	echo "Aufruf: $0 status [datei] | get <slot> [datei] | mark-successful <slot> --yes [datei] |" >&2
+	echo "  set-active <slot> --yes [datei] | set-tries <slot> <0..7> --yes [datei]" >&2
+	echo "  <slot>: a, b, laufend, andere" >&2; exit 2
+	;;
+esac

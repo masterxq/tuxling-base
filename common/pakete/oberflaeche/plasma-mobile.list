@@ -1,0 +1,31 @@
+# User interface plasma-mobile: Plasma Mobile from the packages of the
+# distribution as in the Mobian images (mobian-recipes, include/packages-plasma-mobile.yaml).
+mobian-plasma-mobile-base
+# Default apps of the Mobian images (plasma-mobile-full: files, pictures, documents, clock, calculator, contacts, phone,
+# SMS, podcasts, feeds, recorder); without a picture viewer every opening of a picture asks for an application
+# omacam of eigene.list replaces plasma-camera (dependency of plasma-mobile-full; Provides/Conflicts)
+mobian-plasma-mobile
+qmlkonsole
+# browser of the Plasma Mobile user interface (QtWebEngine)
+angelfish
+# screenshot (lisbon: also through the fourth key, /usr/lib/lisbon/bildschirmfoto)
+kde-spectacle
+# phone and SMS (ModemManager): dialer with its services, messages
+plasma-dialer
+spacebar
+# vibration and notification LED (libfeedback in shell and dialer needs the service)
+feedbackd
+# Firefox with the adaptation for small screens; video decoding in hardware through VA-API if the device
+# brings a VA-API driver (version with the RDD sandbox fix of the package source tuxling)
+firefox-esr
+firefox-esr-mobile-config
+# network protocols for Dolphin and file dialogs (sftp, smb, fish; without them Dolphin reports 'invalid protocol')
+kio-extras
+# video player (mpv; hardware decoding through VA-API, sftp through kio-fuse)
+haruna
+# login: Plasma Login with automatic login to Plasma Mobile (/usr/lib/plasmalogin/plasmalogin.conf.d/50-tuxling.conf)
+plasma-login-manager
+# user accounts over D-Bus (Settings > Users, enrol a fingerprint); only recommended there, not a dependency
+accountsservice
+# notification sounds (Spacebar and others refer to Oxygen-Im-*.ogg)
+oxygen-sounds

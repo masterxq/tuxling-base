@@ -1,0 +1,4 @@
+# Packages of common/pakete that are dropped on the OnePlus 6 (no hardware or driver)
+# fingerprint: no driver
+fprintd
+libpam-fprintd

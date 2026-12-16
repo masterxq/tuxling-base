@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Calibration of the camera modules (module EEPROMs) for libcamera: writes /var/lib/libcamera/ipa/mtkisp50/<sensor>-unit.yaml
+# if it is missing or no longer fits the EEPROM. Started by 61-lisbon-kamera-exemplar.rules as soon as an EEPROM
+# (at24) appears as nvmem (theme kamera; off when the theme is off). Fixed inputs from the stock data; without them
+# the service does not start. An error does not make the service fail: the camera then runs with the reference module,
+# message in the journal.
+[Unit]
+Description=Calibration of the camera modules for libcamera
+Before=systemd-user-sessions.service
+ConditionPathExists=/run/lisbon-stock/kamera/exemplar.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/lib/lisbon/kamera-exemplar
+TimeoutStartSec=30
+StateDirectory=libcamera/ipa/mtkisp50
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

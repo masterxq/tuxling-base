@@ -1,0 +1,9 @@
+# USB network of the gadget: the name usb0 stays (no renaming by path) and so does the MAC address that
+# /usr/lib/tuxling/usb-gadget and the initramfs derive from the serial number (no MACAddressPolicy=persistent).
+[Match]
+Driver=g_ether
+
+[Link]
+NamePolicy=keep kernel
+Name=usb0
+MACAddressPolicy=none

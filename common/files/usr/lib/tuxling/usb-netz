@@ -1,0 +1,44 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# usb-netz [<serial>]: identity of the USB network to the PC, derived from the serial number of the phone
+# (androidboot.serialno on the kernel command line unless given). Prints shell assignments for eval; used by the
+# initramfs, usb-gadget and rechnername, so that several phones on one PC differ without any setup on the PC.
+#
+#   SERIAL      serial number, only [0-9A-Za-z] kept; also the USB serial number of the gadget
+#   DEV_MAC     MAC of the phone side, HOST_MAC of the PC side: locally administered unicast,
+#               02:<h0..h4> and 06:<h0..h4>
+#   IP4         address of the phone, IP4_PC the one the PC gets by DHCP, IP4_MASK the netmask: a /30 in
+#               172.16.0.0/16, block number = 14 bits of the hash (h5..h6 & 0x3fff); a block in 172.16.42.0/24 moves
+#               to 172.16.43.0/24 (fixed /24 of earlier images)
+#   IP6_PREFIX  ULA /64 fd<h7>:<h8 h9>:<h10 h11>::/64 (40-bit global ID from the hash, subnet 0), IP6 = <prefix>::1
+#   NAME        default host name tuxling-<last 4 characters of the serial, lower case>
+# h<n> is byte n of SHA-256 over the serial (no newline).
+set -u
+S=${1:-}
+if [ -z "$S" ]; then
+	for w in $(cat /proc/cmdline 2>/dev/null); do
+		case "$w" in androidboot.serialno=*) S=${w#*=} ;; esac
+	done
+fi
+S=$(printf '%s' "$S" | tr -cd '0-9A-Za-z')
+[ -n "$S" ] || S=unknown
+h=$(printf '%s' "$S" | sha256sum | cut -c1-24)
+mac=$(echo "$h" | cut -c1-10 | sed 's/../&:/g; s/:$//')
+n=$((0x$(echo "$h" | cut -c11-14) & 0x3fff))
+a=$((n >> 6))
+[ $a = 42 ] && a=43
+b=$(((n & 63) * 4))
+p=fd$(echo "$h" | cut -c15-16):$(printf %x 0x$(echo "$h" | cut -c17-20)):$(printf %x 0x$(echo "$h" | cut -c21-24))
+k=$(printf '%s' "$S" | sed 's/.*\(....\)$/\1/' | tr 'A-Z' 'a-z')
+cat <<EOF
+SERIAL=$S
+DEV_MAC=02:$mac
+HOST_MAC=06:$mac
+IP4=172.16.$a.$((b + 1))
+IP4_PC=172.16.$a.$((b + 2))
+IP4_MASK=255.255.255.252
+IP4_PREFIXLEN=30
+IP6_PREFIX=$p::/64
+IP6=$p::1
+NAME=tuxling-$k
+EOF

@@ -1,0 +1,55 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lisbon-schreiben <partition> <datei> - writes <datei> to the start of <partition> (name from the partition
+# table, e.g. tee_b) while every other block device stays read-only. Used by the installer image.
+#
+# Order: the file must fit; before writing no block device may be writable. The read-only flag is lifted only for
+# the partition and its LU (the LU flag would otherwise block all its partitions), checked (nothing else writable),
+# the file written with fsync, buffers flushed, both flags set again and checked, then the written range is read back
+# past the page cache and compared. The rest of the partition stays as it is.
+# Output on stdout; on failure the last line is "FEHLER: <grund>" and the exit code is 1 (2: usage).
+# Tests on the PC: LISBON_SYS and LISBON_DEV instead of /sys and /dev, blockdev from PATH.
+set -u
+SYS=${LISBON_SYS:-/sys}
+DEV=${LISBON_DEV:-/dev}
+P=${1:-}
+F=${2:-}
+[ -n "$P" ] && [ -n "$F" ] || { echo "lisbon-schreiben <partition> <file>" >&2; exit 2; }
+stirb() { echo "FEHLER: $P: $*"; exit 1; }
+find_part() {
+	for u in "$SYS"/class/block/*/uevent; do
+		[ "$(sed -n 's/^PARTNAME=//p' "$u")" = "$1" ] && { sed -n 's/^DEVNAME=//p' "$u"; return 0; }
+	done
+	return 1
+}
+schreibbare() {
+	for b in "$SYS"/class/block/*; do
+		d=${b##*/}
+		case "$d" in loop*|ram*|zram*) continue ;; esac
+		[ "$(cat "$b/ro" 2>/dev/null)" = 0 ] && echo "$d"
+	done | tr '\n' ' '
+}
+[ -f "$F" ] || stirb "file $F missing"
+D=$(find_part "$P") || stirb "unknown partition"
+LU=$(basename "$(readlink -f "$SYS/class/block/$D/..")")
+[ -n "$LU" ] && [ "$LU" != "$D" ] && [ -e "$DEV/$LU" ] || stirb "LU of $D unknown"
+GROESSE=$(($(cat "$SYS/class/block/$D/size") * 512))
+BYTES=$(wc -c < "$F")
+[ "$BYTES" -gt 0 ] && [ "$BYTES" -le "$GROESSE" ] || stirb "$BYTES bytes do not fit the partition ($GROESSE bytes)"
+SHA=$(sha256sum "$F" | cut -d' ' -f1)
+rw=$(schreibbare)
+[ -z "$rw" ] || stirb "writable before the write: ${rw% }"
+schuetzen() { blockdev --setro "$DEV/$D"; blockdev --setro "$DEV/$LU"; }
+blockdev --setrw "$DEV/$LU" && blockdev --setrw "$DEV/$D" || { schuetzen; stirb "write protection cannot be lifted"; }
+rw=$(schreibbare)
+for d in $rw; do [ "$d" = "$LU" ] || [ "$d" = "$D" ] || { schuetzen; stirb "unexpectedly writable: ${rw% }"; }; done
+case " $rw " in *" $D "*) ;; *) schuetzen; stirb "not writable after setrw" ;; esac
+dd if="$F" of="$DEV/$D" bs=1M conv=notrunc,fsync 2>/dev/null; rc=$?
+blockdev --flushbufs "$DEV/$D"
+schuetzen
+[ $rc = 0 ] || stirb "dd failed (rc=$rc)"
+rw=$(schreibbare)
+[ -z "$rw" ] || stirb "still writable after the write: ${rw% }"
+{ echo 3 > /proc/sys/vm/drop_caches; } 2>/dev/null
+[ "$(head -c "$BYTES" "$DEV/$D" | sha256sum | cut -d' ' -f1)" = "$SHA" ] || stirb "check: differs after the write"
+echo "lisbon-schreiben: $P ($D) $BYTES bytes written and checked, sha256 $SHA, write-protected again"

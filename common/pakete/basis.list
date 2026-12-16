@@ -1,0 +1,35 @@
+# Base system (always). One package per line, # = comment. Recommends are not installed;
+# what is needed of them is listed here explicitly.
+systemd-sysv
+systemd-timesyncd
+systemd-resolved
+systemd-zram-generator
+# crashes of programs with the stack in the journal and a core dump (limits in coredump.conf.d)
+systemd-coredump
+dbus
+dbus-user-session
+libpam-systemd
+udev
+kmod
+mobian-archive-keyring
+ca-certificates
+mobian-base
+openssh-server
+openssh-client
+# scp and sftp from the PC (Recommends of openssh-server, explicit here)
+openssh-sftp-server
+# /bin/login for the serial fallback console (agetty on ttyGS0)
+login
+rsync
+iproute2
+procps
+less
+vim-tiny
+nano
+htop
+strace
+evtest
+libcap2-bin
+e2fsprogs
+pciutils
+usbutils

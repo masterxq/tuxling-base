@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!--
+  Settings schema of the GNOME login screen. GDM ships it; this system uses another greeter, so the schema is
+  missing, and GNOME Settings hides "Fingerprint Login" on the user page without the key
+  enable-fingerprint-authentication. Same id, path, key names and types as GDM's schema, so the settings stay
+  valid if GDM gets installed later.
+-->
+<schemalist gettext-domain="gdm">
+  <schema id="org.gnome.login-screen" path="/org/gnome/login-screen/">
+    <key name="enable-fingerprint-authentication" type="b">
+      <default>true</default>
+      <summary>Allow fingerprint readers for login</summary>
+    </key>
+    <key name="enable-smartcard-authentication" type="b">
+      <default>false</default>
+      <summary>Allow smartcard readers for login</summary>
+    </key>
+    <key name="enable-password-authentication" type="b">
+      <default>true</default>
+      <summary>Allow passwords for login</summary>
+    </key>
+    <key name="logo" type="s">
+      <default>''</default>
+      <summary>Path to a small image at the top of the user list</summary>
+    </key>
+    <key name="fallback-logo" type="s">
+      <default>''</default>
+      <summary>Path to a small image for the fallback login screen</summary>
+    </key>
+    <key name="disable-user-list" type="b">
+      <default>false</default>
+      <summary>Do not show the list of users</summary>
+    </key>
+    <key name="banner-message-enable" type="b">
+      <default>false</default>
+      <summary>Show a banner message</summary>
+    </key>
+    <key name="banner-message-text" type="s">
+      <default>''</default>
+      <summary>Text of the banner message</summary>
+    </key>
+    <key name="disable-restart-buttons" type="b">
+      <default>false</default>
+      <summary>Do not show the restart buttons</summary>
+    </key>
+    <key name="allowed-failures" type="i">
+      <default>3</default>
+      <summary>Number of allowed authentication failures</summary>
+    </key>
+  </schema>
+</schemalist>

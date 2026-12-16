@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Device trees of the sdm845-mainline kernel name the OnePlus 6 firmware
+# qcom/sdm845/OnePlus/enchilada/* and qca/OnePlus/enchilada/*; droid-juicer stores it under
+# .../oneplus6/, which the new names link to. The DSPs, IPA and Bluetooth start from the initramfs,
+# so the files have to be there under the new names as well (the qcom-firmware hook adds only the
+# oneplus6 names). msm binds the GPU from the initramfs too and requests the SQE and GMU firmware
+# there; without them it retries only once the root filesystem is up.
+set -e
+
+PREREQS=""
+case $1 in
+    prereqs) echo "${PREREQS}"; exit 0;;
+esac
+
+. /usr/share/initramfs-tools/hook-functions
+
+for fw in \
+    qcom/sdm845/OnePlus/enchilada/adsp.mbn \
+    qcom/sdm845/OnePlus/enchilada/cdsp.mbn \
+    qcom/sdm845/OnePlus/enchilada/ipa_fws.mbn \
+    qcom/sdm845/OnePlus/enchilada/a630_zap.mbn \
+    qcom/sdm845/OnePlus/enchilada/slpi.mbn \
+    qca/OnePlus/enchilada/crnv21.bin \
+    qcom/a630_sqe.fw \
+    qcom/a630_gmu.bin; do
+    add_firmware "${fw}" || echo "I: Ignoring missing firmware ${fw}"
+done

@@ -1,0 +1,686 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lisbon-audio: load the sound drivers (MT6785 AFE + MT6359), switch paths, test.
+# Needs: busybox (od, awk, dd), for playback/capture alsa-utils (amixer, aplay, arecord).
+#   lisbon-audio load [DIR]      load the modules from DIR (default: folder of this script) with insmod
+#   lisbon-audio unload          unload the modules in reverse order (checks the teardown)
+#   lisbon-audio status          card, PCM devices, controls, IRQ, APLL rates, power domain
+#   lisbon-audio mtcmos          state of the audio power domain (driver debugfs, genpd, PWR_STATUS read-only)
+#   lisbon-audio regs            register comparison AFE + MT6359 (only useful during a playback through ADDA)
+#   lisbon-audio pmic REG...     read MT6359 registers (hex, e.g. 2388), read-only through the pwrap regmap
+#   lisbon-audio i2slpbk         loop DL1 -> I2S3 -> (internal) I2S0 -> UL2, the amplifier stays off
+#   lisbon-audio amp             state of the speaker amplifier (debugfs, reads over I2C)
+#   lisbon-audio spk STUFE       speaker path, Amp Volume STUFE (0=-90 dB .. max. 156=-12 dB)   [ONLY WITH A PERSON]
+#   lisbon-audio off             all paths off, levels to the minimum
+#   lisbon-audio hp|rcv          playback path headphones or earpiece (minimal level)   [ONLY WITH A PERSON]
+#   lisbon-audio hoer hp|rcv     path on, test tone 3 s (-30 dBFS, minimal level), path off  [ONLY WITH A PERSON]
+#   lisbon-audio mic|submic|hsmic capture path main/second/headset microphone (PGA=$PGA, default 4 = 24 dB)
+#   lisbon-audio dualmic         main microphone -> channel 1, second microphone -> channel 2 (together, PGA=$PGA)
+#   lisbon-audio selbsthoer [rcv|spk|alle]  the phone listens to itself: quiet 1 kHz tone through the earpiece or
+#                                the speaker, both microphones record at the same time, Goertzel evaluation
+#                                (nobody needed; speaker only with /run/lisbon-stock/firmware/aw882xx_spk_reg.bin,
+#                                step SPK_STUFE default 80, at most 120, tone 3 s)
+#   lisbon-audio goertzel FILE [SKIP_S]  1 kHz level per 0.25 s window against 800/1200 Hz (S16 stereo 48 kHz)
+#   lisbon-audio headset         guided headset test with a person (one command, waits for plug/keys,
+#                                tone signals in the headphones, no time limit for reading)  [ONLY WITH A PERSON]
+#   lisbon-audio sgen            capture from the MT6359 sine generator (no microphone, nothing audible)
+#   lisbon-audio lpbk            AFE loop DL1 -> UL6 (earpiece/headphones open, nothing audible)
+#   lisbon-audio analyze FILE    evaluate a WAV (S16 stereo 48 kHz): peak, RMS, frequency (zero crossings)
+#   lisbon-audio ucm-install     copy the UCM2 profile from DIR/ucm2 to /usr/share/alsa/ucm2 (the speaker stays off)
+#   lisbon-audio jack            jack detection: driver, controls, input device, IRQ counters, state
+#   lisbon-audio jackwatch [SEK] watch plug and keys (default 30 s): state changes, key codes, voltage
+#   lisbon-audio mictest mic|submic|hsmic  3 s silent, 3 s speaking; AC RMS, the WAV stays   [ONLY WITH A PERSON]
+#   lisbon-audio micdiag [mic|submic|hsmic] state during a capture: amixer, DAPM, MT6359/AFE registers (reads)
+#   lisbon-audio micscan         inputs AIN0..3 on PGA L/R one after the other, a person speaks all the time
+#   lisbon-audio selftest [DIR]  T1..T10 without a person, result in DIR/result-<time>/ (PASS/FAIL per test)
+#   Test tone: tone-1k-m30dBFS-48k-3s.wav (1 kHz, -30 dBFS, S16 stereo)
+# PCM devices: 0 Playback_1(DL1) 4 Capture_1(VUL12) 7 Capture_6(VUL4)
+# Safety: playback without gain above 0 dB (the microphone PGA is capture, uncritical). Speaker (AW88258): the driver starts off and muted,
+# 'Amp Volume' 0..180 = -90..0 dB, the driver sets no limit; this script switches it on only with "spk" and
+# limits it there to 156 (-12 dB), the test tones to 120 (-30 dB).
+# Never read /sys/kernel/debug/clk/clk_summary and never the regmap entry "dummy-...11210000..."
+# (both read registers of the audio domain also when it is off -> the bus hangs).
+set -u
+ME=$(readlink -f "$0" 2>/dev/null || echo "$0")
+HERE=$(cd "$(dirname "$ME")" && pwd)
+SELF="sh $HERE/$(basename "$ME")"
+CARD=${CARD:-$(awk '/mt6785mt6359|mt6785_mt6359/{print $1; exit}' /proc/asound/cards 2>/dev/null)}
+CARD=${CARD:-0}
+A="amixer -q -c $CARD cset"
+# clk-mt6785-aud first: clock provider and parent node of the AFE (creates the AFE device)
+MODS="clk-mt6785-aud snd-soc-mtk-common snd-soc-mt6359 mt6359-accdet snd-soc-aw88258 snd-soc-mt6785-afe mt6785-mt6359"
+DBG=/sys/kernel/debug/mt6785-afe-mtcmos
+TONE=${TONE:-$HERE/tone-1k-m30dBFS-48k-3s.wav}
+# Microphone preamplifier 0..4 = 0..24 dB (maximum of the driver). With 0 dB a quiet room
+# lies at about 1 LSB (S16); recordings need the PGA and digital gain on top.
+#
+PGA=${PGA:-4}
+case $PGA in [0-4]) ;; *) echo "PGA muss 0..4 sein"; exit 2 ;; esac
+# time limits for aplay/arecord (busybox timeout, if present)
+TO=""; command -v timeout >/dev/null 2>&1 && TO="timeout"
+to() { s=$1; shift; if [ -n "$TO" ]; then $TO $s "$@" </dev/null; else "$@" </dev/null; fi; }
+
+ctl() { $A "name=$1" "$2" 2>/dev/null || echo "WARNUNG: Control '$1' -> '$2' nicht gesetzt" >&2; }
+
+# path building blocks without an "off" before (for playback and capture at the same time)
+in_dual() { # main microphone AIN0 (PGA L) -> channel 1, second microphone AIN2 (PGA R) -> channel 2
+	ctl 'UL1_CH1 ADDA_UL_CH1' on; ctl 'UL1_CH2 ADDA_UL_CH2' on
+	ctl 'ADDA_UL_Mux' MTKAIF; ctl 'UL_SRC_MUX' AMIC; ctl 'AIF Out Mux' 'Normal Path'
+	ctl 'MISO0_MUX' UL1_CH1; ctl 'MISO1_MUX' UL1_CH2
+	ctl 'ADC_L_Mux' 'Left Preamplifier'; ctl 'PGA_L_Mux' AIN0; ctl 'PGA1 Volume' $PGA; ctl 'Main Mic Switch' on
+	ctl 'ADC_R_Mux' 'Right Preamplifier'; ctl 'PGA_R_Mux' AIN2; ctl 'PGA2 Volume' $PGA; ctl 'Sub Mic Switch' on
+}
+out_adda() { ctl 'ADDA_DL_CH1 DL1_CH1' on; ctl 'ADDA_DL_CH2 DL1_CH2' on; ctl 'DAC In Mux' 'Normal Path'; }
+out_rcv() { out_adda; ctl 'Handset Volume' "$1"; ctl 'RCV Mux' 'Voice Playback'; ctl 'Earpiece Switch' on; }
+out_hp() { out_adda; ctl 'Headset Volume' "$1,$1"; ctl 'HP Mux' 'Audio Playback'; ctl 'Headphone Switch' on; }
+out_spk() { # step limited hard to 120 (-30 dB)
+	s=$1; [ "$s" -gt 120 ] 2>/dev/null && s=120
+	ctl 'I2S3_CH1 DL1_CH1' on; ctl 'I2S3_CH2 DL1_CH2' on; ctl 'Speaker Switch' on
+	ctl 'Amp Volume' "$s"; ctl 'Amp Switch' on
+}
+
+# Goertzel without libm (busybox awk): window 0.25 s (12000 values, 1 kHz = 250 periods), per channel the power at
+# 1000 Hz and the neighbours 800/1200 Hz. Hit = 1 kHz at least 15 dB above the mean of the neighbours AND
+# at least 15 dB above the quantisation noise (W/12 LSB^2 per bin). Level = peak amplitude in dBFS.
+goertzel() {
+	sk=$(awk -v s="${2:-0}" 'BEGIN{printf "%d", 44 + int(s*48000)*4}')
+	dd if="$1" bs=4 skip=$((sk / 4)) 2>/dev/null | od -An -v -td2 -w4 | awk -v W=12000 '
+	function ln(x,  k,y,y2,s,t,i){ if(x<=0) return -1e9; k=0; while(x>2){x/=2;k++} while(x<1){x*=2;k--}
+		y=(x-1)/(x+1); y2=y*y; s=0; t=y; for(i=1;i<60;i+=2){s+=t/i; t*=y2} return 2*s+k*0.693147180559945 }
+	function db(x){ return 4.342944819032518*ln(x) }
+	BEGIN{ c[1]=1.982889722748; c[2]=1.989043790737; c[3]=1.975376681190; q=W/12 }
+	{ for(ch=1;ch<=2;ch++){ x=$ch; for(k=1;k<=3;k++){ i=ch*10+k; s=x+c[k]*s1[i]-s2[i]; s2[i]=s1[i]; s1[i]=s } }
+	  if(++n<W) next
+	  n=0; nw++
+	  for(ch=1;ch<=2;ch++){
+		for(k=1;k<=3;k++){ i=ch*10+k; P[k]=s1[i]*s1[i]+s2[i]*s2[i]-c[k]*s1[i]*s2[i]; s1[i]=0; s2[i]=0 }
+		pn=(P[2]+P[3])/2; if(pn<q) pn=q
+		lv=db(4*(P[1]>q?P[1]:q)/(W*W)/(32768*32768)); ra=db((P[1]>0?P[1]:q)/pn)
+		if(ra>=15 && P[1]>=31.6*q){ hit[ch]++; if(lv>hl[ch]||hit[ch]==1) hl[ch]=lv }
+		if(nw==1||lv>mx[ch]) mx[ch]=lv; if(nw==1||ra>mr[ch]) mr[ch]=ra
+		sl[ch]+=lv }
+	}
+	END{ for(ch=1;ch<=2;ch++) printf "Kanal %d: Fenster %d, Treffer %d, 1kHz max %.1f dBFS, Mittel %.1f dBFS, Abstand zu Nachbarn max %.1f dB\n",
+		ch, nw, hit[ch]+0, mx[ch], (nw?sl[ch]/nw:-999), mr[ch] }'
+}
+gz() { # gz FILE CHANNEL FIELD -> value from the goertzel output (Treffer|max|Mittel)
+	awk -v k="$2" -v f="$3" '$2==k":"{gsub(/,/,""); for(i=1;i<=NF;i++){ if(f=="Treffer"&&$i=="Treffer") print $(i+1); if(f=="max"&&$i=="max"&&$(i-1)=="1kHz") print $(i+1); if(f=="Mittel"&&$i=="Mittel") print $(i+1) } }' "$1"
+}
+
+# hints for the person: stdout and optionally also HINWEIS_TTY (e.g. /dev/tty0 = screen of the phone)
+say() { echo "$*"; [ -n "${LOG:-}" ] && echo "$*" >> "$LOG"; [ -n "${HINWEIS_TTY:-}" ] && [ -w "$HINWEIS_TTY" ] && echo "$*" > "$HINWEIS_TTY" 2>/dev/null; return 0; }
+big() { say ""; say "=================================================="; say ">>> $*"; say "=================================================="; }
+
+# SPM PWR_STATUS (0x10006160, always on): bit 24 = audio domain. Source: debugfs of the AFE (only in
+# self mode), else lisbon-peek (read-only), else devmem (only reads).
+GENPD=/sys/kernel/debug/pm_genpd/audio
+pwr_status() {
+	v=""
+	[ -r $DBG ] && v=$(awk '/PWR_STATUS /{print $NF}' $DBG)
+	if [ -z "$v" ]; then
+		if [ -x $HERE/lisbon-peek ]; then v=$($HERE/lisbon-peek 0x10006160 2>/dev/null | awk '{print $2}')
+		elif command -v lisbon-peek >/dev/null 2>&1; then v=$(lisbon-peek 0x10006160 2>/dev/null | awk '{print $2}')
+		else v=$(busybox devmem 0x10006160 32 2>/dev/null); fi
+	fi
+	echo ${v:-unbekannt}
+}
+genpd_state() { cat $GENPD/current_state 2>/dev/null || echo "-"; }
+mtcmos_mode() { awk '/^mode:/{print $2; exit}' $DBG 2>/dev/null; }
+audio_bit() { v=$(pwr_status); case $v in 0x*) echo $(( (v >> 24) & 1 )) ;; *) echo "?" ;; esac; }
+
+afe_regmap() {
+	# only the entry of the bound AFE (cache-only while it rests), never the dummy syscon
+	[ -e /sys/bus/platform/drivers/mt6785-audio ] || return 1
+	ls -d /sys/kernel/debug/regmap/*audio-controller* 2>/dev/null | grep -v dummy | head -n1
+}
+
+reg() { # reg OFFSET(hex without 0x) FILE -> value; regmap writes the offsets with leading zeros
+	awk -v o="$1" -F': ' 'BEGIN{sub(/^0+/,"",o)} {k=$1; sub(/^0+/,"",k)} k==o{print "0x"$2; exit}' "$2"
+}
+
+analyze() {
+	# analyze FILE [SKIP_S]: skip the 44 byte header + SKIP_S seconds (S16 stereo 48 kHz = 192000 B/s);
+	# RMS = with the DC part, AC = without it; without libm: root by Newton
+	sk=$(awk -v s="${2:-0}" 'BEGIN{printf "%d", 44 + int(s*48000)*4}')
+	dd if="$1" bs=4 skip=$((sk / 4)) 2>/dev/null | od -An -v -td2 -w4 | awk '
+		function rt(x,  r,i){ if(x<=0) return 0; r=x; for(i=0;i<60;i++) r=(r+x/r)/2; return r }
+		{ for(c=1;c<=2;c++){ v=$c; n[c]++; s[c]+=v*v; m[c]+=v; if(v<0)a=-v; else a=v; if(a>p[c])p[c]=a
+		  if(n[c]>1 && ((v>=0&&l[c]<0)||(v<0&&l[c]>=0))) { z[c]++; if(!f0[c]) f0[c]=n[c]; f1[c]=n[c] } l[c]=v } }
+		END{ for(c=1;c<=2;c++){ if(!n[c]){print "leer"; exit 1}
+		  # frequency only over the part between the first and the last zero crossing (silence at the edges)
+		  rms=rt(s[c]/n[c]); dc=m[c]/n[c]; ac=rt(s[c]/n[c]-dc*dc)
+		  f=(z[c]>2 && f1[c]>f0[c]) ? (z[c]-1)/2/((f1[c]-f0[c])/48000) : 0
+		  printf "Kanal %d: %d Werte, Spitze %d (%.5f FS), RMS %.1f (%.5f FS), DC %.1f, AC %.1f, Nulldurchgaenge -> ca. %d Hz\n", c, n[c], p[c], p[c]/32768, rms, rms/32768, dc, ac, f } }'
+}
+
+# MT6359 registers (read-only) through the regmap debugfs file of the PMIC wrapper: lines of fixed length
+# "rrrr: vvvv\n" (11 bytes), registers in steps of 2 -> read one line instead of the whole file
+PMAP=$(ls -d /sys/kernel/debug/regmap/*pwrap* 2>/dev/null | head -n1)
+pmicreg() {
+	[ -n "$PMAP" ] || { echo "?"; return 1; }
+	r=$((0x$1))
+	l=$(dd if=$PMAP/registers bs=11 skip=$((r / 2)) count=1 2>/dev/null)
+	case "$l" in "$(printf %04x $r): "*) echo "0x${l#*: }" ;; *) echo "?" ; return 1 ;; esac
+}
+# look for the AW88258 debugfs only when needed (at the start of the script the modules may not be loaded yet)
+awdbg() { ls -d /sys/kernel/debug/*-0034 2>/dev/null | head -n1; }
+AWDBG=$(awdbg)
+
+# interrupt counters: sum only the CPU columns (the hardware IRQ number and more follow)
+irqsum() { awk -v pat="$1" 'NR==1{n=NF; next} $0 ~ pat{for(i=2;i<=n+1;i++) s+=$i} END{print s+0}' /proc/interrupts; }
+irqs() { irqsum asys-isr; }
+# sum of all ACCDET interrupts (ACCDET_IRQ, ACCDET_EINT0)
+accdet_irqs() { irqsum ACCDET; }
+jack_event() { awk '/Name=.*Headset Jack/{f=1} f&&/Handlers=/{for(i=1;i<=NF;i++) if($i ~ /^event/){print $i; exit}}' /proc/bus/input/devices; }
+# jack controls have iface=CARD (without it amixer searches under MIXER and finds nothing)
+jackval() { amixer -c $CARD cget iface=CARD,name="$1" 2>/dev/null | awk -F= '/: values=/{print $2}'; }
+
+case "${1:-}" in
+load)
+	mod_dir=${2:-$HERE}
+	[ "$(cat $mod_dir/kernel.release 2>/dev/null)" = "$(uname -r)" ] || { echo "FEHLER: Module passen nicht zu $(uname -r)"; exit 1; }
+	(cd $mod_dir && sha256sum -c SHA256SUMS) || exit 1
+	for m in $MODS; do
+		grep -q "^$(echo $m | tr - _) " /proc/modules && { echo "$m schon geladen"; continue; }
+		o=""; [ $m = snd-soc-mt6359 ] && o=${MT6359_OPTS:-}   # e.g. MT6359_OPTS="lisbon_mic_type=5" (diagnosis)
+		echo "insmod $m $o"; insmod $mod_dir/$m.ko $o || { echo "FEHLER bei $m"; exit 1; }
+		sleep 1
+	done
+	sleep 2
+	dmesg | grep -iE 'mt6785|mt6359|afe|asoc|snd|mtkaif|audio|accdet|aw88258' | tail -40
+	cat /proc/asound/cards
+	[ -r $DBG ] && cat $DBG
+	;;
+unload)
+	for m in mt6785-mt6359 snd-soc-mt6785-afe snd-soc-aw88258 mt6359-accdet snd-soc-mt6359 snd-soc-mtk-common clk-mt6785-aud; do
+		grep -q "^$(echo $m | tr - _) " /proc/modules || continue
+		echo "rmmod $m"; rmmod $m || { echo "FEHLER bei $m"; exit 1; }
+	done
+	echo "PWR_STATUS $(pwr_status), Audio-Bit $(audio_bit) (erwartet 0)"
+	dmesg | tail -15 ;;
+status)
+	cat /proc/asound/cards; ls /dev/snd 2>&1; cat /proc/asound/pcm 2>&1
+	echo "Controls: $(amixer -c $CARD controls 2>/dev/null | wc -l)"
+	grep -i asys /proc/interrupts
+	for c in apll1 apll2 top_audio top_audio_intbus top_audio_eng1 top_audio_eng2 top_audio1 top_audio2; do
+		printf '%s rate=%s enable=%s\n' $c "$(cat /sys/kernel/debug/clk/$c/clk_rate 2>/dev/null)" "$(cat /sys/kernel/debug/clk/$c/clk_enable_count 2>/dev/null)"
+	done
+	[ -r $DBG ] && cat $DBG
+	echo "genpd audio: $(genpd_state), PWR_STATUS $(pwr_status)"
+	dmesg | grep -E 'mtkaif_calibration|audio power domain|audio MTCMOS' | tail -5 ;;
+mtcmos)
+	if [ -r $DBG ]; then cat $DBG; else echo "Treiber nicht geladen"; fi
+	echo "genpd audio: $(genpd_state); PWR_STATUS $(pwr_status), Audio-Bit $(audio_bit)"
+	grep -E '^audio|^domain' /sys/kernel/debug/pm_genpd/pm_genpd_summary 2>/dev/null ;;
+regs)
+	r=$(afe_regmap) || { echo "AFE nicht gebunden"; exit 1; }
+	f=${2:-/tmp/afe-regs.txt}
+	cat $r/registers > $f
+	sleep 0.2
+	cat $r/registers > $f.2
+	d2=$(reg 5c $f.2)
+	t0=$(reg 0 $f); dac=$(reg 10 $f); cur=$(reg 5c $f); dl=$(reg 108 $f); ul=$(reg 124 $f)
+	echo "AUDIO_TOP_CON0 $t0 AFE_DAC_CON0 $dac AFE_DL1_CUR $cur -> $d2 AFE_ADDA_DL_SRC2_CON0 $dl AFE_ADDA_UL_DL_CON0 $ul"
+	ok=1
+	case $t0 in 0x*) [ $(( (t0 >> 2) & 1 )) = 0 ] && echo "ok   AUDIO_TOP_CON0 Bit2 PDN_AFE=0 (AFE-Takt offen)" || { echo "FAIL AUDIO_TOP_CON0 Bit2 PDN_AFE=1 (AFE-Takt gesperrt)"; ok=0; } ;; *) echo "FAIL AUDIO_TOP_CON0 nicht lesbar"; ok=0 ;; esac
+	case $dac in 0x*) [ $(( dac & 1 )) = 1 ] && [ $(( (dac >> 4) & 1 )) = 1 ] && echo "ok   AFE_DAC_CON0 AFE_ON und DL1_ON" || { echo "FAIL AFE_DAC_CON0 AFE_ON/DL1_ON"; ok=0; } ;; *) echo "FAIL AFE_DAC_CON0"; ok=0 ;; esac
+	[ -n "$cur" ] && [ "$cur" != "$d2" ] && echo "ok   AFE_DL1_CUR laeuft" || { echo "FAIL AFE_DL1_CUR steht"; ok=0; }
+	case $dl in 0x*) [ $(( dl & 1 )) = 1 ] && echo "ok   AFE_ADDA_DL_SRC2_CON0 Bit0" || { echo "FAIL AFE_ADDA_DL_SRC2_CON0 Bit0"; ok=0; } ;; *) ok=0 ;; esac
+	case $ul in 0x*) [ $(( ul & 1 )) = 1 ] && echo "ok   AFE_ADDA_UL_DL_CON0 ADDA_AFE_ON" || { echo "FAIL AFE_ADDA_UL_DL_CON0 Bit0"; ok=0; } ;; *) ok=0 ;; esac
+	# MT6359 side (read-only): AFE_UL_DL_CON0 bit 0 AFE_ON, AFE_DL_SRC2_CON0_L bit 0 DL source on
+	p1=$(pmicreg 2388); p2=$(pmicreg 238a)
+	echo "MT6359 AFE_UL_DL_CON0 $p1 AFE_DL_SRC2_CON0_L $p2 AUD_TOP_CKPDN_CON0 $(pmicreg 230c) AUDDEC_ANA_CON0 $(pmicreg 2588) AFE_TOP_CON0 $(pmicreg 2394)"
+	case $p1 in 0x*) [ $(( p1 & 1 )) = 1 ] && echo "ok   MT6359 AFE_UL_DL_CON0 AFE_ON" || { echo "FAIL MT6359 AFE_UL_DL_CON0 AFE_ON"; ok=0; } ;; *) echo "FAIL MT6359-Register nicht lesbar (pwrap-regmap)"; ok=0 ;; esac
+	case $p2 in 0x*) [ $(( p2 & 1 )) = 1 ] && echo "ok   MT6359 AFE_DL_SRC2_CON0_L DL-Quelle an" || { echo "FAIL MT6359 AFE_DL_SRC2_CON0_L Bit0"; ok=0; } ;; *) ok=0 ;; esac
+	[ $ok = 1 ] && echo "REGS PASS" || echo "REGS FAIL"
+	[ $ok = 1 ] ;;
+pmic)
+	shift; for r in "$@"; do echo "$r $(pmicreg $r)"; done ;;
+amp)
+	if [ -n "$AWDBG" ]; then cat $AWDBG; else echo "AW88258 nicht gebunden"; fi
+	amixer -c $CARD cget name='Amp Switch' 2>/dev/null | tail -1; amixer -c $CARD cget name='Amp Volume' 2>/dev/null | tail -1 ;;
+off)
+	ctl 'Amp Switch' off; ctl 'Amp Volume' 0
+	for c in 'ADDA_DL_CH1 DL1_CH1' 'ADDA_DL_CH2 DL1_CH2' 'UL1_CH1 ADDA_UL_CH1' 'UL1_CH2 ADDA_UL_CH2' \
+		 'UL6_CH1 DL1_CH1' 'UL6_CH2 DL1_CH2' 'UL6_CH1 ADDA_UL_CH1' 'UL6_CH2 ADDA_UL_CH2' \
+		 'I2S3_CH1 DL1_CH1' 'I2S3_CH2 DL1_CH2' 'UL2_CH1 I2S0_CH1' 'UL2_CH2 I2S0_CH2'; do ctl "$c" off; done
+	ctl 'I2S0_Lpbk_Mux' Normal
+	ctl 'HP Mux' Open; ctl 'RCV Mux' Open; ctl 'AIF Out Mux' 'Normal Path'; ctl 'DAC In Mux' 'Normal Path'
+	ctl 'PGA_L_Mux' None; ctl 'PGA_R_Mux' None; ctl 'ADC_L_Mux' Idle; ctl 'ADC_R_Mux' Idle
+	ctl 'Headset Volume' 0,0; ctl 'Handset Volume' 0; ctl 'Lineout Volume' 0,0
+	ctl 'PGA1 Volume' 0; ctl 'PGA2 Volume' 0
+	for p in Headphone Earpiece 'Main Mic' 'Sub Mic' 'Headset Mic'; do ctl "$p Switch" off; done ;;
+hp|rcv)
+	$SELF off
+	ctl 'ADDA_DL_CH1 DL1_CH1' on; ctl 'ADDA_DL_CH2 DL1_CH2' on
+	ctl 'DAC In Mux' 'Normal Path'
+	if [ "$1" = hp ]; then ctl 'Headset Volume' 0,0; ctl 'HP Mux' 'Audio Playback'; ctl 'Headphone Switch' on
+	else ctl 'Handset Volume' 0; ctl 'RCV Mux' 'Voice Playback'; ctl 'Earpiece Switch' on; fi
+	echo "Pfad $1 an, Pegel -10 dB (Minimum). Wiedergabe: aplay -D hw:$CARD,0 DATEI.wav" ;;
+hoer)
+	w=${2:?hp|rcv}
+	case $w in hp|rcv) ;; *) echo "hp oder rcv"; exit 2 ;; esac
+	$SELF $w > /dev/null
+	echo "Testton 3 s ueber $w ..."
+	aplay -q -D hw:$CARD,0 $TONE; r=$?
+	$SELF off
+	echo "fertig (aplay rc=$r), Pfad wieder aus" ;;
+mic|submic|hsmic)
+	$SELF off
+	ctl 'UL1_CH1 ADDA_UL_CH1' on; ctl 'UL1_CH2 ADDA_UL_CH2' on
+	ctl 'ADDA_UL_Mux' MTKAIF; ctl 'UL_SRC_MUX' AMIC; ctl 'MISO0_MUX' UL1_CH1; ctl 'MISO1_MUX' UL1_CH1
+	case $1 in
+	mic) ctl 'ADC_L_Mux' 'Left Preamplifier'; ctl 'PGA_L_Mux' AIN0; ctl 'PGA1 Volume' $PGA; ctl 'Main Mic Switch' on ;;
+	hsmic) ctl 'ADC_L_Mux' 'Left Preamplifier'; ctl 'PGA_L_Mux' AIN1; ctl 'PGA1 Volume' $PGA; ctl 'Headset Mic Switch' on ;;
+	submic) ctl 'MISO0_MUX' UL1_CH2; ctl 'MISO1_MUX' UL1_CH2
+		ctl 'ADC_R_Mux' 'Right Preamplifier'; ctl 'PGA_R_Mux' AIN2; ctl 'PGA2 Volume' $PGA; ctl 'Sub Mic Switch' on ;;
+	esac
+	echo "Pfad $1 an (PGA $PGA = $((PGA * 6)) dB). Aufnahme: arecord -D hw:$CARD,4 -f S16_LE -r 48000 -c 2 -d 5 /tmp/mic.wav" ;;
+dualmic)
+	$SELF off; in_dual
+	echo "Hauptmikrofon -> Kanal 1, Zweitmikrofon -> Kanal 2 (PGA $PGA). Aufnahme: arecord -D hw:$CARD,4 -f S16_LE -r 48000 -c 2 -d 5 /tmp/mic.wav" ;;
+sgen)
+	$SELF off
+	ctl 'UL1_CH1 ADDA_UL_CH1' on; ctl 'UL1_CH2 ADDA_UL_CH2' on
+	ctl 'ADDA_UL_Mux' MTKAIF; ctl 'MISO0_MUX' UL1_CH1; ctl 'MISO1_MUX' UL1_CH2
+	ctl 'AIF Out Mux' Sgen
+	echo "MT6359-Sinus -> MTKAIF -> AFE. Aufnahme: arecord -D hw:$CARD,4 -f S16_LE -r 48000 -c 2 -d 2 /tmp/sgen.wav" ;;
+lpbk)
+	$SELF off
+	ctl 'ADDA_DL_CH1 DL1_CH1' on; ctl 'ADDA_DL_CH2 DL1_CH2' on
+	ctl 'UL6_CH1 DL1_CH1' on; ctl 'UL6_CH2 DL1_CH2' on
+	ctl 'UL6_CH1 ADDA_UL_CH1' on; ctl 'UL6_CH2 ADDA_UL_CH2' on; ctl 'ADDA_UL_Mux' MTKAIF
+	echo "DL1 -> UL6 (Capture_6, Geraet 7); HP/RCV offen. Test:"
+	echo "  arecord -D hw:$CARD,7 -f S16_LE -r 48000 -c 2 -d 4 /tmp/lpbk.wav & sleep 0.5; aplay -D hw:$CARD,0 $TONE; wait" ;;
+i2slpbk)
+	$SELF off
+	ctl 'I2S3_CH1 DL1_CH1' on; ctl 'I2S3_CH2 DL1_CH2' on
+	ctl 'I2S0_Lpbk_Mux' Lpbk; ctl 'UL2_CH1 I2S0_CH1' on; ctl 'UL2_CH2 I2S0_CH2' on
+	echo "DL1 -> I2S3 -> I2S0 (intern) -> UL2 (Capture_2, Geraet 5); Amp Switch aus = Verstaerker bleibt aus. Test:"
+	echo "  arecord -D hw:$CARD,5 -f S16_LE -r 48000 -c 2 -d 4 /tmp/i2s.wav & sleep 0.5; aplay -D hw:$CARD,0 $TONE; wait" ;;
+spk)
+	st=${2:?STUFE 0..156 (0 = -90 dB, 156 = -12 dB), Anfang hoechstens 60}
+	[ "$st" -gt 156 ] 2>/dev/null && st=156
+	[ -n "$AWDBG" ] || { echo "AW88258 nicht gebunden"; exit 1; }
+	$SELF off
+	ctl 'I2S3_CH1 DL1_CH1' on; ctl 'I2S3_CH2 DL1_CH2' on; ctl 'Speaker Switch' on
+	ctl 'Amp Volume' "$st"; ctl 'Amp Switch' on
+	echo "Lautsprecher an, Amp Volume $st. Wiedergabe: aplay -D hw:$CARD,0 $TONE ; danach: $SELF off" ;;
+jack)
+	d=$(ls -d /sys/bus/platform/drivers/pmic-codec-accdet/*accdet* 2>/dev/null | head -n1)
+	echo "ACCDET-Treiber: ${d:+gebunden ($(basename $d))}${d:-NICHT gebunden}"
+	for c in 'Headphone Jack' 'Headset Mic Jack'; do echo "$c: $(jackval "$c")"; done
+	ev=$(jack_event)
+	echo "Eingabegeraet: ${ev:-keins} ($(awk '/Name=.*Headset Jack/{print; exit}' /proc/bus/input/devices))"
+	grep -E 'ACCDET' /proc/interrupts
+	dmesg | grep -iE 'accdet' | tail -5 ;;
+jackwatch)
+	sec=${2:-30}
+	ev=$(jack_event); [ -n "$ev" ] || { echo "kein Jack-Eingabegeraet"; exit 1; }
+	{ echo 'module mt6359_accdet +p' > /sys/kernel/debug/dynamic_debug/control; } 2>/dev/null
+	tmp=${TMPDIR:-/tmp}/jackwatch-$$.bin
+	cat /dev/input/$ev > $tmp & cp=$!
+	echo "Beobachte $sec s: Stecker rein/raus, Tasten druecken. IRQ vorher: $(accdet_irqs)"
+	end=$(( $(date +%s) + sec )); last=""
+	while [ $(date +%s) -lt $end ]; do
+		st="Kopfhoerer=$(jackval 'Headphone Jack') Mikrofon=$(jackval 'Headset Mic Jack')"
+		[ "$st" != "$last" ] && echo "$(date +%T) $st"; last=$st
+		sleep 0.3
+	done
+	kill $cp 2>/dev/null; wait $cp 2>/dev/null
+	echo "IRQ nachher: $(accdet_irqs)"
+	echo "Ereignisse (EV_KEY 1 / EV_SW 5; Wert 1 = gedrueckt/eingesteckt):"
+	od -An -v -tu2 -w24 $tmp | awk '{t=$9; c=$10; v=$11+65536*$12; if (v>=2147483648) v-=4294967296
+		if (t==1) { n=(c==164)?"KEY_PLAYPAUSE":(c==114)?"KEY_VOLUMEDOWN":(c==115)?"KEY_VOLUMEUP":(c==582)?"KEY_VOICECOMMAND":"KEY_"c; print "  Taste", n, v }
+		else if (t==5) { n=(c==2)?"SW_HEADPHONE_INSERT":(c==4)?"SW_MICROPHONE_INSERT":(c==6)?"SW_LINEOUT_INSERT":(c==7)?"SW_JACK_PHYSICAL_INSERT":"SW_"c; print "  Schalter", n, v } }'
+	rm -f $tmp
+	dmesg | grep -E 'button voltage|accdet' | tail -10 ;;
+mictest)
+	m=${2:?mic|submic|hsmic}
+	$SELF $m > /dev/null
+	D=$HERE/mic-$(date +%Y%m%d-%H%M%S)-$m; mkdir -p $D
+	echo "Jetzt 3 s STILL sein ..."; arecord -q -D hw:$CARD,4 -f S16_LE -r 48000 -c 2 -d 4 $D/still.wav
+	echo "Jetzt 3 s SPRECHEN (normaler Abstand) ..."; arecord -q -D hw:$CARD,4 -f S16_LE -r 48000 -c 2 -d 4 $D/sprechen.wav
+	$SELF off
+	# the first 0.5 s are dropped (switch-on click), the recordings stay in $D
+	analyze $D/still.wav 0.5 > $D/still.txt; analyze $D/sprechen.wav 0.5 > $D/sprechen.txt
+	echo "still:"; cat $D/still.txt; echo "sprechen:"; cat $D/sprechen.txt
+	k=1; [ $m = submic ] && k=2
+	a=$(awk -v k=$k '$2==k":"{gsub(/[(),]/,""); for(i=1;i<=NF;i++) if($i=="AC") print $(i+1)}' $D/still.txt)
+	b=$(awk -v k=$k '$2==k":"{gsub(/[(),]/,""); for(i=1;i<=NF;i++) if($i=="AC") print $(i+1)}' $D/sprechen.txt)
+	echo "Kanal $k: AC-RMS still $a, sprechen $b (WAV in $D)"
+	awk -v a="$a" -v b="$b" 'BEGIN{ if (b+0 > 3*(a+0) && b+0 > 30) print "ERGEBNIS: Mikrofon reagiert"; else print "ERGEBNIS: kaum Unterschied (Mikrofon/Pfad pruefen)" }' ;;
+micdiag)
+	# Read-only (except for setting the path as in mictest): state during a running capture
+	m=${2:-mic}
+	D=$HERE/micdiag-$(date +%Y%m%d-%H%M%S)-$m; mkdir -p $D
+	$SELF $m > $D/pfad.txt 2>&1
+	arecord -q -D hw:$CARD,4 -f S16_LE -r 48000 -c 2 -d 6 $D/aufnahme.wav 2> $D/arecord.txt &
+	sleep 2
+	amixer -c $CARD contents > $D/amixer-contents.txt 2>&1
+	# DAPM: first line of every widget (name: On/Off, in/out) of the card and all components
+	for f in $(find /sys/kernel/debug/asoc -path '*dapm/*' -type f 2>/dev/null); do
+		printf '%s | %s\n' "${f#/sys/kernel/debug/asoc/}" "$(head -n1 $f)"
+	done > $D/dapm.txt
+	grep -E 'MIC_BIAS|AIN[0-3]|PGA_|ADC_|DCC_CLK|UL_SRC|MISO|Main Mic|Sub Mic|Headset Mic|AIF|CLKGEN|AUDIO_CK|AUD_CK|VAUD18|LDO|UL[0-9]|VUL|ADDA_UL|CH1|CH2' $D/dapm.txt > $D/dapm-ul.txt
+	# MT6359 (read-only, pwrap regmap): clocks, UL/DL, UL SRC, MTKAIF, DCCLK, AUDENC_ANA_CON0..23 (PGA/ADC/MICBIAS)
+	for r in 230c 230e 2310 2388 238c 238e 2394 2396 23ca 23e0 23e2 2500 2508 250a 250c 250e 2510 2512 2514 2516 2518 251a 251c 251e 2520 2522 2524 2526 2528 252a 252c 252e 2530 2532 2534 2536; do
+		echo "$r $(pmicreg $r)"
+	done > $D/mt6359-ul-regs.txt
+	# AFE side (the domain is running): register dump of the bound AFE
+	r=$(afe_regmap) && cat $r/registers > $D/afe-regs.txt 2>&1
+	{ echo "PWR_STATUS $(pwr_status) genpd $(genpd_state)"; cat $DBG; } > $D/mtcmos.txt 2>&1
+	wait
+	$SELF off
+	analyze $D/aufnahme.wav 0.5 > $D/analyze.txt; cat $D/analyze.txt
+	dmesg | tail -40 > $D/dmesg-tail.txt
+	echo "Ergebnis in $D (bitte komplett zurueckgeben)"; grep -c . $D/dapm-ul.txt ;;
+micscan)
+	# Path search, a person speaks/counts ALL THE TIME (about 40 s). Per combination 2.5 s capture, first 0.5 s dropped.
+	# Sets only mixer controls (as mic/submic), PGA=$PGA; nothing loud.
+	D=$HERE/micscan-$(date +%Y%m%d-%H%M%S); mkdir -p $D
+	for k in L:AIN0 L:AIN1 R:AIN2 R:AIN3 R:AIN0; do
+		$SELF off
+		ctl 'UL1_CH1 ADDA_UL_CH1' on; ctl 'UL1_CH2 ADDA_UL_CH2' on
+		ctl 'ADDA_UL_Mux' MTKAIF; ctl 'UL_SRC_MUX' AMIC; ctl 'MISO0_MUX' UL1_CH1; ctl 'MISO1_MUX' UL1_CH2
+		# all three pin switches on (without "Headset Mic" AIN1 stays unpowered, exactly 0)
+		ctl 'Main Mic Switch' on; ctl 'Sub Mic Switch' on; ctl 'Headset Mic Switch' on
+		case $k in
+		L:*) ctl 'ADC_L_Mux' 'Left Preamplifier'; ctl 'PGA_L_Mux' ${k#L:}; ctl 'PGA1 Volume' $PGA ;;
+		R:*) ctl 'ADC_R_Mux' 'Right Preamplifier'; ctl 'PGA_R_Mux' ${k#R:}; ctl 'PGA2 Volume' $PGA ;;
+		esac
+		f=$D/$(echo $k | tr : -).wav
+		arecord -q -D hw:$CARD,4 -f S16_LE -r 48000 -c 2 -d 3 $f
+		echo "$k: $(analyze $f 0.5 | tr '\n' ' ')"
+	done | tee $D/micscan.txt
+	$SELF off
+	echo "Kanal 1 = links (PGA_L), Kanal 2 = rechts (PGA_R). Spricht der Nutzer, sollte AC beim richtigen Eingang deutlich steigen." ;;
+selbsthoer)
+	# The phone listens to itself (nobody needed): 1 kHz -30 dBFS 3 s through the earpiece (Handset Volume RCV_VOL, default
+	# 10 = 0 dB) or the speaker (SPK_STUFE, default 80 = -50 dB, hard <= 120 = -30 dB),
+	# main (channel 1) and second microphone (channel 2) record at the same time, 3 s of silence before as comparison.
+	was=${2:-alle}
+	case $was in rcv|spk|alle) ;; *) echo "rcv, spk oder alle"; exit 2 ;; esac
+	sst=${SPK_STUFE:-80}; [ "$sst" -gt 120 ] 2>/dev/null && sst=120
+	rv=${RCV_VOL:-10}; [ "$rv" -gt 10 ] 2>/dev/null && rv=10
+	D=$HERE/selbsthoer-$(date +%Y%m%d-%H%M%S); mkdir -p $D || exit 1
+	echo "PGA $PGA ($((PGA * 6)) dB), Hoerer Handset Volume $rv, Lautsprecher Stufe $sst, Ton $(basename $TONE), $(uname -r)" | tee $D/einstellungen.txt
+	$SELF off > /dev/null 2>&1; in_dual
+	echo "Ruhe-Messung 3 s ..."
+	to 10 arecord -q -D hw:$CARD,4 -f S16_LE -r 48000 -c 2 -d 3 $D/ruhe.wav 2> $D/ruhe-arecord.txt
+	goertzel $D/ruhe.wav 0.5 > $D/ruhe.txt; analyze $D/ruhe.wav 0.5 > $D/ruhe-analyze.txt; cat $D/ruhe.txt
+	# "dac" = control: playback DL1 -> ADDA runs, no output switched (nothing audible).
+	# Hits there would be electrical crosstalk; then rcv/spk count only with >= 10 dB more level.
+	m1=0; m2=0; ausg="dac $was"; [ $was = alle ] && ausg="dac rcv spk"; [ $was = spk ] && ausg=spk
+	for o in $ausg; do
+		if [ $o = spk ] && { [ ! -f /run/lisbon-stock/firmware/aw882xx_spk_reg.bin ] || [ -z "$(awdbg)" ]; }; then
+			echo "spk: SKIP (Profil /run/lisbon-stock/firmware/aw882xx_spk_reg.bin fehlt oder AW88258 nicht gebunden)" >> $D/ergebnis.txt
+			continue
+		fi
+		$SELF off > /dev/null 2>&1; in_dual
+		case $o in dac) out_adda ;; rcv) out_rcv $rv ;; spk) out_spk $sst ;; esac
+		echo "$o: Ton 3 s, Aufnahme 5 s ..."
+		to 12 arecord -q -D hw:$CARD,4 -f S16_LE -r 48000 -c 2 -d 5 $D/$o.wav 2> $D/$o-arecord.txt &
+		sleep 0.5
+		if [ $o = spk ]; then ( sleep 1.5; d=$(awdbg); [ -n "$d" ] && cat $d > $D/spk-amp-waehrend.txt 2>&1 ) & fi
+		to 8 aplay -q -D hw:$CARD,0 $TONE 2> $D/$o-aplay.txt; echo "aplay rc=$?" >> $D/$o-aplay.txt
+		wait
+		$SELF off > /dev/null 2>&1
+		goertzel $D/$o.wav 0.5 > $D/$o.txt; analyze $D/$o.wav 0.5 > $D/$o-analyze.txt
+		for k in 1 2; do
+			if [ $k = 1 ]; then nm="Hauptmikrofon (unten, AIN0)"; else nm="Zweitmikrofon (AIN2)"; fi
+			ht=$(gz $D/$o.txt $k Treffer); hr=$(gz $D/ruhe.txt $k Treffer)
+			if [ "${ht:-0}" -ge 4 ] && [ "${hr:-0}" -le 1 ]; then v=HOERT; else v=NICHTS; fi
+			if [ $o = dac ]; then
+				[ $v = HOERT ] && v="UEBERSPRECHEN (elektrisch, ohne Hoerer)" || v="kein Uebersprechen"
+			elif [ $v = HOERT ] && [ -f $D/dac.txt ] && [ "$(gz $D/dac.txt $k Treffer)" -ge 4 ]; then
+				awk -v a="$(gz $D/$o.txt $k max)" -v b="$(gz $D/dac.txt $k max)" 'BEGIN{exit !(a-b >= 10)}' \
+					&& eval m$k=1 || v="NICHT EINDEUTIG (kaum ueber dem Uebersprechen)"
+			elif [ $v = HOERT ]; then eval m$k=1
+			fi
+			echo "$o -> $nm: $v (1-kHz-Fenster $ht von ca. 12 Tonfenstern, max $(gz $D/$o.txt $k max) dBFS; Ruhe: $hr Fenster, Mittel $(gz $D/ruhe.txt $k Mittel) dBFS)" >> $D/ergebnis.txt
+		done
+		[ $o = spk ] && grep -E 'running|fault' $D/spk-amp-waehrend.txt 2>/dev/null | head -3 | sed 's/^/spk Verstaerker waehrend: /' >> $D/ergebnis.txt
+	done
+	$SELF off > /dev/null 2>&1
+	{ [ $m1 = 1 ] && echo "SELBSTHOER mic PASS" || echo "SELBSTHOER mic FAIL"
+	  [ $m2 = 1 ] && echo "SELBSTHOER submic PASS" || echo "SELBSTHOER submic FAIL"; } >> $D/ergebnis.txt
+	dmesg | tail -20 > $D/dmesg-tail.txt
+	echo; cat $D/ergebnis.txt; echo "Daten: $D" ;;
+goertzel)
+	goertzel "${2:?Datei}" "${3:-0}" ;;
+headset)
+	# Guided test with a person: waits for events (plug, keys), tone signals in the headphones.
+	# Minimal level (Headset Volume -10 dB, tone -30 dBFS). Result in headset-<zeit>/ergebnis.txt.
+	ev=$(jack_event); [ -n "$ev" ] || { echo "kein Jack-Eingabegeraet (Module geladen? sh lisbon-audio load)"; exit 1; }
+	D=$HERE/headset-$(date +%Y%m%d-%H%M%S); mkdir -p $D || exit 1
+	LOG=$D/protokoll.txt
+	{ echo 'module mt6359_accdet +p' > /sys/kernel/debug/dynamic_debug/control; } 2>/dev/null
+	tmp=$D/events.bin; cat /dev/input/$ev > $tmp & cp=$!
+	trap 'kill $cp 2>/dev/null; $SELF off > /dev/null 2>&1' EXIT
+	$SELF off > /dev/null 2>&1
+	wait_jack() { e=$(( $(date +%s) + $2 )); while [ $(date +%s) -lt $e ]; do [ "$(jackval 'Headphone Jack')" = "$1" ] && return 0; sleep 0.3; done; return 1; }
+	keys_n() { od -An -v -tu2 -w24 $tmp 2>/dev/null | awk '$9==1 && $11==1 {n++; l=$10} END{print n+0, l+0}'; }
+	keyname() { case $1 in 164) echo PLAY ;; 115) echo LAUTER ;; 114) echo LEISER ;; 582) echo SPRACHTASTE ;; *) echo "Code $1" ;; esac; }
+	tone_key() { # tone up to 4 times (3 s + 1 s pause) until a key is pressed -> key code
+		f=$1; b=$(keys_n | cut -d' ' -f1)
+		for i in 1 2 3 4; do
+			to 6 aplay -q -D hw:$CARD,0 "$f" 2>> $D/aplay.txt & ap=$!
+			e=$(( $(date +%s) + 4 ))
+			while [ $(date +%s) -lt $e ]; do
+				set -- $(keys_n)
+				if [ "$1" -gt "$b" ]; then kill $ap 2>/dev/null; wait $ap 2>/dev/null; echo $2; return 0; fi
+				sleep 0.2
+			done
+			wait $ap 2>/dev/null
+		done
+		return 1
+	}
+	res() { echo "$*" >> $D/ergebnis.txt; say "    -> $*"; }
+	big "HEADSET-TEST: Bitte nur den Ansagen folgen. Es gibt keine Zeitnot."
+	if [ "$(jackval 'Headphone Jack')" = on ]; then
+		big "Headset steckt schon: bitte jetzt ZIEHEN."
+		wait_jack off 120 || { res "H0 FAIL Stecker steckt noch (120 s)"; exit 1; }
+	fi
+	big "1/6  Headset jetzt EINSTECKEN."
+	if wait_jack on 120; then
+		sleep 2; mj=$(jackval 'Headset Mic Jack')
+		res "H1 PASS Stecker erkannt, Mikrofon=$mj"
+	else
+		mj=off; res "H1 FAIL kein Stecker erkannt (120 s); Tonschritte laufen trotzdem"
+	fi
+	out_hp 0
+	k=""
+	if [ "$mj" = on ]; then
+		for s in "2/6 L PLAY 164 links MITTLERE_Taste_(Play)" "3/6 R LAUTER 115 rechts LAUTER-Taste_(+)" "4/6 B LEISER 114 beidseitig LEISER-Taste_(-)"; do
+			set -- $s; n=$1; sd=$2; want=$4; wo=$5; tx=$(echo $6 | tr _ ' ')
+			case $sd in L) tf=$HERE/tone-1k-m30dBFS-48k-3s-L.wav ;; R) tf=$HERE/tone-1k-m30dBFS-48k-3s-R.wav ;; *) tf=$TONE ;; esac
+			big "$n  Ton kommt $wo. Sobald du ihn hoerst: $tx druecken. (Hoerst du nichts: einfach warten.)"
+			if k=$(tone_key $tf); then
+				[ "$k" = "$want" ] && res "H${n%%/*} PASS Ton $wo gehoert, Taste $(keyname $k)" \
+					|| res "H${n%%/*} TEILWEISE Ton $wo gehoert, aber Taste $(keyname $k) statt $3"
+			else
+				res "H${n%%/*} FAIL Ton $wo: keine Taste in 16 s (nicht gehoert oder Taste ohne Wirkung)"
+			fi
+			sleep 1
+		done
+		dmesg | grep -E 'button voltage' | tail -6 >> $D/ergebnis.txt
+	else
+		for s in "2/6 links L" "3/6 rechts R" "4/6 beidseitig B"; do
+			set -- $s
+			case $3 in L) tf=$HERE/tone-1k-m30dBFS-48k-3s-L.wav ;; R) tf=$HERE/tone-1k-m30dBFS-48k-3s-R.wav ;; *) tf=$TONE ;; esac
+			big "$1  (Kopfhoerer ohne Tasten) Ton $2, 3 s. Bitte muendlich melden, ob er $2 zu hoeren war."
+			to 6 aplay -q -D hw:$CARD,0 $tf 2>> $D/aplay.txt; sleep 2
+			res "H${1%%/*} INFO Ton $2 gespielt (Rueckmeldung muendlich)"
+		done
+	fi
+	if [ "$mj" = on ]; then
+		big "5/6  Mikrofon: erst STILL sein. Nach dem kurzen PIEP laut zaehlen (eins, zwei, drei ...) bis zum zweiten PIEP."
+		$SELF hsmic > /dev/null 2>&1; out_hp 0
+		to 8 arecord -q -D hw:$CARD,4 -f S16_LE -r 48000 -c 2 -d 4 $D/hsmic-still.wav 2> $D/arecord.txt
+		to 4 aplay -q -D hw:$CARD,0 $HERE/tone-1k-m30dBFS-48k-0s3.wav 2>> $D/aplay.txt
+		to 9 arecord -q -D hw:$CARD,4 -f S16_LE -r 48000 -c 2 -d 5 $D/hsmic-sprechen.wav 2>> $D/arecord.txt
+		to 4 aplay -q -D hw:$CARD,0 $HERE/tone-1k-m30dBFS-48k-0s3.wav 2>> $D/aplay.txt
+		$SELF off > /dev/null 2>&1; out_hp 0
+		analyze $D/hsmic-still.wav 0.5 > $D/hsmic-still.txt; analyze $D/hsmic-sprechen.wav 0.5 > $D/hsmic-sprechen.txt
+		a=$(awk '$2=="1:"{gsub(/[(),]/,""); for(i=1;i<=NF;i++) if($i=="AC") print $(i+1)}' $D/hsmic-still.txt)
+		b=$(awk '$2=="1:"{gsub(/[(),]/,""); for(i=1;i<=NF;i++) if($i=="AC") print $(i+1)}' $D/hsmic-sprechen.txt)
+		if awk -v a="$a" -v b="$b" 'BEGIN{ exit !(b+0 > 3*(a+0) && b+0 > 30) }'; then
+			res "H5 PASS Headset-Mikrofon reagiert (AC still $a, sprechen $b, PGA $PGA)"
+		else
+			res "H5 FAIL Headset-Mikrofon: kaum Unterschied (AC still $a, sprechen $b, PGA $PGA)"
+		fi
+	else
+		res "H5 SKIP kein Headset-Mikrofon erkannt"
+	fi
+	$SELF off > /dev/null 2>&1
+	big "6/6  Headset jetzt ZIEHEN."
+	wait_jack off 120 && res "H6 PASS Ziehen erkannt" || res "H6 FAIL Ziehen nicht erkannt (120 s)"
+	sleep 1
+	kill $cp 2>/dev/null; wait $cp 2>/dev/null
+	od -An -v -tu2 -w24 $tmp | awk '{t=$9; c=$10; v=$11+65536*$12; if (v>=2147483648) v-=4294967296
+		if (t==1) { n=(c==164)?"KEY_PLAYPAUSE":(c==114)?"KEY_VOLUMEDOWN":(c==115)?"KEY_VOLUMEUP":(c==582)?"KEY_VOICECOMMAND":"KEY_"c; print "  Taste", n, v }
+		else if (t==5) { n=(c==2)?"SW_HEADPHONE_INSERT":(c==4)?"SW_MICROPHONE_INSERT":(c==6)?"SW_LINEOUT_INSERT":(c==7)?"SW_JACK_PHYSICAL_INSERT":"SW_"c; print "  Schalter", n, v } }' > $D/ereignisse.txt
+	dmesg | grep -iE 'accdet|button voltage' | tail -30 > $D/dmesg-accdet.txt
+	big "FERTIG. Danke."
+	cat $D/ergebnis.txt; echo "Ereignisse:"; cat $D/ereignisse.txt; echo "Daten: $D" ;;
+ucm-install)
+	U=/usr/share/alsa/ucm2
+	[ -d $U ] || { echo "FEHLER: $U fehlt (alsa-ucm-conf installiert?)"; exit 1; }
+	mkdir -p $U/conf.d/mt6785_mt6359 $U/mt6785_mt6359
+	cp $HERE/ucm2/conf.d/mt6785_mt6359/mt6785_mt6359.conf $U/conf.d/mt6785_mt6359/
+	cp $HERE/ucm2/mt6785_mt6359/HiFi.conf $U/mt6785_mt6359/
+	alsaucm -c hw:$CARD list _verbs; alsaucm -c hw:$CARD list _devices/HiFi ;;
+analyze)
+	analyze "${2:?Datei}" ;;
+selftest)
+	R=${2:-$HERE}/result-$(date +%Y%m%d-%H%M%S)
+	mkdir -p $R || exit 1
+	echo "Ergebnisse: $R"
+	exec 3>&1 > $R/selftest.log 2>&1
+	set -x
+	pass() { echo "$1 PASS $2" | tee -a $R/summary.txt; }
+	fail() { echo "$1 FAIL $2" | tee -a $R/summary.txt; }
+	for t in aplay arecord amixer; do command -v $t >/dev/null || { fail T0 "$t fehlt (alsa-utils)"; exit 1; }; done
+	pidof watchdog >/dev/null || echo "WARNUNG: kein watchdog-Prozess (watchdog -T 30 -t 5 /dev/watchdog)"
+	uname -a; cat /proc/cmdline
+	echo "PWR_STATUS vor dem Laden: $(pwr_status)"
+	dmesg > $R/dmesg-vorher.txt
+	# T1: load the modules, card registered, domain off again after the probe
+	grep -q '^snd_soc_mt6785_afe ' /proc/modules || $SELF load > $R/t1-load.txt 2>&1
+	sleep 3
+	cat /proc/asound/cards > $R/cards.txt
+	if grep -qE 'mt6785_mt6359|mt6785mt6359' $R/cards.txt; then
+		pass T1 "Karte registriert"
+	else
+		fail T1 "keine Karte"
+		cat $DBG > $R/mtcmos-nach-probe.txt 2>&1; cat /sys/kernel/debug/devices_deferred > $R/deferred.txt 2>&1
+		dmesg > $R/dmesg.txt; set +x; cat $R/summary.txt >&3; exit 1
+	fi
+	CARD=$(awk '/mt6785mt6359|mt6785_mt6359/{print $1; exit}' /proc/asound/cards); CARD=${CARD:-0}; export CARD
+	{ cat $DBG; echo "genpd audio: $(genpd_state)"; echo "PWR_STATUS $(pwr_status)"; } > $R/mtcmos-nach-probe.txt 2>&1
+	MODE=$(mtcmos_mode)
+	grep -q 'last error 0' $R/mtcmos-nach-probe.txt && pass T1b "MTCMOS ohne Fehler (Modus ${MODE:-?})" || fail T1b "MTCMOS-Fehler (mtcmos-nach-probe.txt)"
+	sleep 2
+	[ "$(audio_bit)" = 0 ] && pass T1c "Domaene im Ruhezustand aus (genpd: $(genpd_state))" || fail T1c "Domaene bleibt an (PWR_STATUS $(pwr_status), genpd $(genpd_state))"
+	# T2: calibration, APLL
+	$SELF status > $R/t2-status.txt 2>&1
+	dmesg | grep mtkaif_calibration | tail -1 > $R/t2-calib.txt
+	grep -q ', done, ' $R/t2-calib.txt && pass T2 "$(sed 's/.*chosen_phase/phase/' $R/t2-calib.txt | tail -1)" || fail T2 "Kalibrierung (t2-calib.txt)"
+	# T3: sine from the MT6359 over MTKAIF
+	$SELF sgen; i0=$(irqs)
+	arecord -D hw:$CARD,4 -f S16_LE -r 48000 -c 2 -d 2 $R/sgen.wav > $R/t3-arecord.txt 2>&1
+	i1=$(irqs); $SELF off
+	analyze $R/sgen.wav > $R/t3-analyze.txt; cat $R/t3-analyze.txt
+	awk '/Kanal 1:/{gsub(/[()]/,""); for(i=1;i<=NF;i++){ if($i=="Spitze") p=$(i+2); if($i=="ca.") f=$(i+1) } }
+	     END{ exit !(p+0 > 0.01 && f+0 > 50) }' $R/t3-analyze.txt && ! grep -qi overrun $R/t3-arecord.txt \
+		&& pass T3 "Sinus empfangen, IRQ $i0 -> $i1" || fail T3 "kein Sinus/overrun (t3-*.txt), IRQ $i0 -> $i1"
+	# T4: AFE loop DL1 -> UL6 with a test tone of -30 dBFS; T5: register comparison during the playback
+	$SELF lpbk
+	arecord -D hw:$CARD,7 -f S16_LE -r 48000 -c 2 -d 4 $R/lpbk.wav > $R/t4-arecord.txt 2>&1 &
+	sleep 0.5
+	aplay -D hw:$CARD,0 $TONE > $R/t4-aplay.txt 2>&1 &
+	sleep 1.5
+	{ cat $DBG; echo "genpd audio: $(genpd_state)"; echo "PWR_STATUS $(pwr_status) Audio-Bit $(audio_bit)"; } > $R/mtcmos-waehrend.txt 2>&1
+	wait
+	$SELF off
+	analyze $R/lpbk.wav > $R/t4-analyze.txt; cat $R/t4-analyze.txt
+	awk '/Kanal 1:/{gsub(/[()]/,""); for(i=1;i<=NF;i++){ if($i=="Spitze") p=$(i+2); if($i=="ca.") f=$(i+1) } }
+	     END{ exit !(p+0 > 0.02 && p+0 < 0.05 && f+0 > 950 && f+0 < 1050) }' $R/t4-analyze.txt \
+		&& ! grep -qiE 'underrun|overrun' $R/t4-arecord.txt $R/t4-aplay.txt \
+		&& pass T4 "1 kHz / -30 dBFS durch die Schleife" || fail T4 "Schleife (t4-*.txt)"
+	# T5: playback through the ADDA/MT6359 headphone path (minimal level, -30 dBFS; nothing audible without
+	# headphones), reading AFE and MT6359 registers meanwhile
+	$SELF hp > /dev/null
+	aplay -D hw:$CARD,0 $TONE > $R/t5-aplay.txt 2>&1 &
+	sleep 1.5
+	$SELF regs $R/t5-regs-raw.txt > $R/t5-regs.txt 2>&1
+	wait
+	$SELF off
+	grep -q 'REGS PASS' $R/t5-regs.txt && ! grep -qi underrun $R/t5-aplay.txt \
+		&& pass T5 "AFE-ADDA und MT6359-DL-Pfad waehrend Wiedergabe" || fail T5 "Register (t5-regs.txt)"
+	# T7: I2S3 -> I2S0 internal, the amplifier has to stay off (Amp Switch off)
+	$SELF i2slpbk > /dev/null
+	arecord -D hw:$CARD,5 -f S16_LE -r 48000 -c 2 -d 4 $R/i2s.wav > $R/t7-arecord.txt 2>&1 &
+	sleep 0.5
+	aplay -D hw:$CARD,0 $TONE > $R/t7-aplay.txt 2>&1 &
+	sleep 1.5
+	AWDBG=$(awdbg); [ -n "$AWDBG" ] && cat $AWDBG > $R/t7-amp-waehrend.txt 2>&1
+	wait
+	$SELF off
+	analyze $R/i2s.wav > $R/t7-analyze.txt; cat $R/t7-analyze.txt
+	awk '/Kanal 1:/{gsub(/[()]/,""); for(i=1;i<=NF;i++){ if($i=="Spitze") p=$(i+2); if($i=="ca.") f=$(i+1) } }
+	     END{ exit !(p+0 > 0.02 && p+0 < 0.05 && f+0 > 950 && f+0 < 1050) }' $R/t7-analyze.txt \
+		&& pass T7 "I2S3 -> I2S0 Schleife 1 kHz" || fail T7 "I2S-Schleife (t7-*.txt; Loopback-Richtung unbelegt)"
+	if [ -n "$AWDBG" ]; then
+		grep -q 'running 0' $R/t7-amp-waehrend.txt && pass T7b "Verstaerker blieb aus" || fail T7b "Verstaerker lief (t7-amp-waehrend.txt)"
+	else
+		fail T7b "AW88258 nicht gebunden (dmesg | grep -i aw88258)"
+	fi
+	# T8: ACCDET (jack detection): driver bound, controls, input device, IRQs quiet, AUXADC channel
+	amixer -c $CARD controls > $R/controls.txt 2>&1
+	$SELF jack > $R/t8-jack.txt 2>&1
+	cat /proc/bus/input/devices > $R/input-devices.txt 2>&1
+	if grep -q 'ACCDET-Treiber: gebunden' $R/t8-jack.txt && grep -q "'Headphone Jack'" $R/controls.txt \
+	   && grep -q "'Headset Mic Jack'" $R/controls.txt && [ -n "$(jack_event)" ] \
+	   && ! dmesg | grep -q 'No sound component found from mediatek,accdet'; then
+		pass T8 "ACCDET gebunden, Jack-Controls und Eingabegeraet $(jack_event) da"
+	else
+		fail T8 "ACCDET/Jack unvollstaendig (t8-jack.txt, controls.txt)"
+	fi
+	j1=$(accdet_irqs); sleep 5; j2=$(accdet_irqs)
+	if grep -q 'ACCDET_EINT0' $R/t8-jack.txt && [ $((j2 - j1)) -le 2 ]; then
+		pass T8a "ACCDET-IRQs angemeldet, ruhig ($j1 -> $j2 in 5 s)"
+	else
+		fail T8a "ACCDET-IRQs fehlen oder laufen ($j1 -> $j2 in 5 s, t8-jack.txt)"
+	fi
+	hj=$(jackval 'Headphone Jack')
+	[ "$hj" = off ] && pass T8c "Headphone Jack = off (ohne Stecker erwartet)" || echo "T8c INFO Headphone Jack = ${hj:-?} (steckt ein Stecker?)" | tee -a $R/summary.txt
+	dmesg | grep -q 'no accdet AUXADC channel' && fail T8d "kein AUXADC-Kanal fuer die Tasten" || pass T8d "AUXADC-Kanal fuer die Tasten angebunden"
+	dmesg | grep -iE 'aw88258|0x1852' > $R/t8-amp.txt
+	grep -q 'AW88258 (ID 0x1852)' $R/t8-amp.txt && pass T8b "AW88258 erkannt, stumm" || fail T8b "AW88258 nicht erkannt (t8-amp.txt)"
+	# T10 (info only): ACCDET registers without a plug
+	for x in 2526=0x0 2528=0x3004 252a=0x0 252c=0x8f 252e=0x3020 2530=0x4 2532=0x103 2534=0x0 268a=0x40 \
+		 268c=0x67 26ac=0x1000 26ae=0x27 26b0=0x100 26b4=0x0 26b6=0x0 26ba=0xff 26bc=0xff 26c0=0x5000 26c4=0x0; do
+		r=${x%%=*}; w=${x#*=}; v=$(pmicreg $r)
+		[ "$v" != "?" ] && [ $((v)) = $((w)) ] && echo "$r $v gleich" || echo "$r $v (4.14: $w)"
+	done > $R/t10-accdet-regs.txt
+	echo "T10 INFO ACCDET-Register: $(grep -c gleich $R/t10-accdet-regs.txt)/19 wie 4.14 (t10-accdet-regs.txt)" | tee -a $R/summary.txt
+	# afterwards: domain off again
+	sleep 2
+	{ cat $DBG; echo "genpd audio: $(genpd_state)"; echo "PWR_STATUS $(pwr_status)"; } > $R/mtcmos-danach.txt 2>&1
+	[ "$(audio_bit)" = 0 ] && grep -q 'last error 0' $R/mtcmos-danach.txt \
+		&& pass T6 "Domaene nach den Tests aus, ohne Fehler" || fail T6 "Domaene/Fehler nach den Tests (mtcmos-danach.txt)"
+	# T9: UCM profile (if installed) parses, set the verb HiFi (switches everything off, the amplifier too)
+	if [ -f /usr/share/alsa/ucm2/conf.d/mt6785_mt6359/mt6785_mt6359.conf ]; then
+		{ alsaucm -c hw:$CARD list _verbs; alsaucm -c hw:$CARD list _devices/HiFi; alsaucm -c hw:$CARD set _verb HiFi; } > $R/t9-ucm.txt 2>&1
+		grep -q HiFi $R/t9-ucm.txt && grep -q Speaker $R/t9-ucm.txt && grep -q Headphones $R/t9-ucm.txt && ! grep -qi 'error\|failed' $R/t9-ucm.txt \
+			&& pass T9 "UCM HiFi mit Speaker/Headphones/Earpiece/Mic/Headset" || fail T9 "UCM (t9-ucm.txt)"
+		$SELF off
+	fi
+	cat /proc/interrupts > $R/interrupts.txt 2>&1
+	dmesg > $R/dmesg.txt
+	set +x
+	cat $R/summary.txt >&3 ;;
+*) sed -n '2,28p' "$0"; exit 2 ;;
+esac

@@ -1,0 +1,15 @@
+[Unit]
+Description=lisbon: Update GNSS orbit assistance data
+After=network.target
+ConditionPathExists=/run/lisbon-stock/gnss/vendor/lib64/libmnl.so
+ConditionPathExists=/usr/lib/lisbon/gnss/wurzel/lisbon/lisbon-mnl-host
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/libexec/lisbon/gnss-epo-update
+DynamicUser=yes
+CacheDirectory=lisbon-gnss-epo
+CacheDirectoryMode=0755
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStartSec=60

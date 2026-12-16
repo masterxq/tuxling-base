@@ -1,0 +1,32 @@
+{
+  "name": "$device",
+  "parent-name": "default",
+  "profiles": [
+    {
+      "name": "full",
+      "feedbacks": [
+        {
+          "event-name": "message-new-email",
+          "priority": 128,
+          "type": "Sound",
+          "effect": "message-new-email",
+          "file-name": "/usr/share/sounds/lisbon/message-new-email.oga"
+        },
+        {
+          "event-name": "message-new-instant",
+          "priority": 128,
+          "type": "Sound",
+          "effect": "message-new-instant",
+          "file-name": "/usr/share/sounds/lisbon/message-new-instant.oga"
+        },
+        {
+          "event-name": "message-new-sms",
+          "priority": 128,
+          "type": "Sound",
+          "effect": "message-new-instant",
+          "file-name": "/usr/share/sounds/lisbon/message-new-instant.oga"
+        }
+      ]
+    }
+  ]
+}

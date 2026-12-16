@@ -1,0 +1,4 @@
+# Rootfs in the area of the own slot in super (dm-linear from the initramfs, docs/start.md): do not offer it in the
+# user interface (the UFS partitions themselves: 60-tuxling-speicher.rules). The write protection of the block devices comes from the
+# initramfs.
+SUBSYSTEM=="block", KERNEL=="dm-*", ATTR{dm/name}=="lisbon-super*", ENV{UDISKS_IGNORE}="1", ENV{UDISKS_SYSTEM}="1"

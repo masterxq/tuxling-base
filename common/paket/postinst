@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+case "$1" in
+configure)
+	/usr/lib/tuxling/etc-links
+	/usr/lib/tuxling/presets tuxling-common
+	/usr/lib/lisbon/locales-erzeugen
+	/usr/lib/tuxling/haruna-anpassen
+	[ ! -x /usr/bin/glib-compile-schemas ] || glib-compile-schemas /usr/share/glib-2.0/schemas
+	if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+	;;
+triggered)
+	/usr/lib/tuxling/etc-links
+	/usr/lib/tuxling/haruna-anpassen
+	;;
+esac
+exit 0

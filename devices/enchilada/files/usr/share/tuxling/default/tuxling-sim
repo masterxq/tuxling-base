@@ -1,0 +1,5 @@
+# Defaults for /usr/lib/tuxling/sim-slot; own values in /etc/default/tuxling-sim (same keys, read after this file).
+# SIM slot used by the modem (1 or 2); empty: the first slot with a card. The card in the other slot is
+# powered down (ModemManager handles one SIM of this modem).
+SIM_SLOT=1
+SIM_WAIT=30

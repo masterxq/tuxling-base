@@ -1,0 +1,18 @@
+One theme = one file <name>.thema (shell variables), read by /usr/lib/lisbon/lisbon-profil.
+In the system the files are in /usr/lib/lisbon/themen/, own versions of the same name in
+/etc/lisbon/themen/ win.
+
+  BESCHREIBUNG  one line for "lisbon-profil liste"
+  MODULE        all kernel modules of the theme (names as in lsmod). If the theme is off, they are blocked for
+                modprobe and udev (blacklist + install /bin/false in /run/modprobe.d). If it is on, udev loads
+                them through their device aliases.
+  LADEN         modules without a device alias that are loaded explicitly at the start (/run/modules-load.d)
+  UNITS         systemd units of the theme. On: pulled by lisbon-thema@<name>.target. Off: masked.
+  SPERRE        further units of the theme that are only masked when it is off (otherwise they start on demand)
+  BRAUCHT       themes this one does not run without (switched on with it; if one is missing, this one drops out)
+  WACHE         number > 0: theme with a way back. If a start with this theme ends without the success report and
+                without an orderly shutdown, the theme with the highest number stays off at the next start
+                (lisbon-profil wache).
+  STAND         bereit | offen. "offen" = structure in place, not accepted on the device yet:
+                does not come through a profile, only through a single choice (+name).
+  FUNK          1 = radio part (missing in the profile ohne-funk)

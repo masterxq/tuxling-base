@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+L=/usr/share/plasma/look-and-feel/org.kde.breeze.mobile/contents/defaults
+case "$1" in
+remove|abort-install|disappear)
+	dpkg-divert --package tuxling-common --rename --remove $L >/dev/null
+	# links in /etc whose file is gone with this package
+	if [ -f /var/lib/tuxling/etc-links ]; then
+		for p in $(cat /var/lib/tuxling/etc-links); do
+			t=$(readlink "$p") || continue
+			case $t in /usr/share/tuxling/etc/*) [ -e "$t" ] || [ -L "$t" ] || rm -f "$p" ;; esac
+		done
+	fi
+	rm -f /usr/local/share/applications/org.kde.haruna.desktop
+	;;
+purge)
+	rm -rf /var/lib/tuxling/etc-links /var/lib/tuxling/presets
+	;;
+esac
+exit 0

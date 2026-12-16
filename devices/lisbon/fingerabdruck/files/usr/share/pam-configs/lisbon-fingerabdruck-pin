@@ -1,0 +1,6 @@
+Name: Fingerabdruck: PIN-Eingabe am Sperrbildschirm vermerken (lisbon)
+Default: yes
+Priority: 0
+Auth-Type: Additional
+Auth:
+	optional	pam_lisbon_finger.so pin

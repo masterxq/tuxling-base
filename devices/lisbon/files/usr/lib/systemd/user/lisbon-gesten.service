@@ -1,0 +1,15 @@
+[Unit]
+Description=lisbon: actions of the gestures of the sensor hub (camera, torch)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# Reads the input devices "SCP gestures" and "SCP gesture events" (group input). session.slice: lull does not freeze
+# the service in dark wake-ups, the torch works with the display off too.
+Slice=session.slice
+ExecStart=/usr/lib/lisbon/gesten
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

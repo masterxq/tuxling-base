@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Haruna (mpv) claims sftp:// itself but knows neither password nor host key from KDE: without sftp in
+# X-KDE-Protocols, KIO hands the file over kio-fuse as a local path. The changed copy under /usr/local takes
+# precedence; tuxling-common renews it whenever haruna changes its desktop file (dpkg trigger).
+S=/usr/share/applications/org.kde.haruna.desktop
+Z=/usr/local/share/applications/org.kde.haruna.desktop
+if [ -f $S ]; then
+	mkdir -p ${Z%/*}
+	sed '/^X-KDE-Protocols=/s/,sftp//; /^X-KDE-Protocols=/s/sftp,//' $S > $Z.neu && mv $Z.neu $Z
+else
+	rm -f $Z
+fi
+exit 0

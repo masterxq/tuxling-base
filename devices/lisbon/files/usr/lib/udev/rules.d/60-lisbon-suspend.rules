@@ -1,0 +1,27 @@
+# Wake-up sources for PowerDevil (powerdevil of pocket-debs counts the event_count of devices with
+# POWERDEVIL_WAKEUP_TYPE; the driver of such a device reports only wake-ups there): an alarm of the RTC (alarm timer,
+# rtcwake) wakes as a timer, PowerDevil leaves the display off and the phone sleeps again after 30 s without
+# input. The kernel reports setting the clock on the wake-up source rtc0, not on the RTC device.
+SUBSYSTEM=="platform", KERNEL=="mt6359-rtc", ENV{POWERDEVIL_WAKEUP_TYPE}="timer"
+# An interrupt of the modem (call, SMS, network) wakes as telephony: the display stays off until the dialer switches
+# it on for a call (eccci reports the wake-up on the modem device).
+SUBSYSTEM=="platform", ENV{OF_COMPATIBLE_0}=="mediatek,mt6785-ccci", ENV{POWERDEVIL_WAKEUP_TYPE}="telephony"
+# Received data (DPMAIF) wake as network: eccci reports this wake-up on the ccmni interface, the
+# connection stays up in the sleep (NetworkManager keep-connected-on-sleep).
+SUBSYSTEM=="net", KERNEL=="ccmni*", ENV{POWERDEVIL_WAKEUP_TYPE}="network"
+# The power key (PMIC key with wakeup-source) wakes as input: the display goes on, the phone sleeps afterwards
+# by the idle times of the profile (mtk-pmic-keys reports the wake-up on the key device).
+SUBSYSTEM=="platform", ENV{OF_COMPATIBLE_0}=="mediatek,mt6359-keys", ENV{POWERDEVIL_WAKEUP_TYPE}="input"
+# Plugging and unplugging the cable (type C controller of the MT6360, source of the power supply) wakes as power supply:
+# the display goes on as for a wake-up of unknown kind, but the journal does not list it as unknown.
+SUBSYSTEM=="power_supply", KERNEL=="tcpm-source-psy-*", ENV{POWERDEVIL_WAKEUP_TYPE}="powermanagement"
+# Gestures of the sensor hub (lisbon-scp-hub reports the wake-up on the input device of the gesture): the camera gesture
+# and "lift to view" wake with keys (KEY_CAMERA, KEY_WAKEUP) as input, the display goes on. Gestures without a key
+# (chop twice = torch) wake dark like a timer; the torch keeps the system awake through
+# lisbon-gesten awake.
+SUBSYSTEM=="input", KERNEL=="input*", ATTR{name}=="SCP gestures", ENV{POWERDEVIL_WAKEUP_TYPE}="input"
+SUBSYSTEM=="input", KERNEL=="input*", ATTR{name}=="SCP gesture events", ENV{POWERDEVIL_WAKEUP_TYPE}="timer"
+# The radio chip (consys) calls over its BGF line when Bluetooth has something to report in the sleep (key on the
+# headset, a paired device connecting or disconnecting; the connections stay up in the sleep):
+# wakes as network, the display stays off (mtk-connac1 reports the wake-up on the consys device).
+SUBSYSTEM=="platform", ENV{OF_COMPATIBLE_0}=="mediatek,mt6785-consys", ENV{POWERDEVIL_WAKEUP_TYPE}="network"

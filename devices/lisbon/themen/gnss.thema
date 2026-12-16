@@ -1,0 +1,13 @@
+BESCHREIBUNG="GNSS (mtk-connac1-gps, Positionsrechnung lisbon-gnss, geoclue); an/aus ueber rfkill"
+# mtk-connac1-gps loads through its device alias. lisbon-gnss.socket accepts the connections of geoclue and
+# starts lisbon-gnss.service: the receiver is on only while a client is connected. rfkill (type gps) switches
+# it off. The firmware of the consys comes from the stock data (/run/lisbon-stock/firmware), the positioning engine
+# from /run/lisbon-stock/gnss; without them the socket does not start.
+MODULE="mtk_connac1_gps"
+LADEN=""
+UNITS="lisbon-gnss.socket lisbon-gnss-epo.timer"
+SPERRE="lisbon-gnss.service lisbon-gnss-kalibrierung.service lisbon-gnss-konfiguration.service lisbon-gnss-epo.service"
+BRAUCHT=""
+WACHE=0
+STAND=bereit
+FUNK=1

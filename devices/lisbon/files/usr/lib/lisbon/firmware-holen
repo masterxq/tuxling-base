@@ -1,0 +1,85 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# firmware-holen - copies the calibration data of this device from its own partitions (nvdata, nvcfg) to
+# /usr/lib/firmware/updates. They are not in the image but are read on the device (read-only:
+# debugfs -c, no mount, no journal replay). The drivers load them with the normal request_firmware().
+# Firmware of the manufacturer does not come from here but from the stock data (/run/lisbon-stock/firmware,
+# docs/stock-daten.md).
+#
+#   firmware-holen            fetch missing files (fast when everything is there and the lists are unchanged)
+#   firmware-holen --neu      fetch all files again
+#   firmware-holen --zeige    show sources and targets, write nothing
+#
+# Lists: /usr/lib/lisbon/firmware/*.liste (own ones below /etc/lisbon/firmware/ win with the same name).
+# Line: <source> <path in the source> <target relative to /usr/lib/firmware/updates> [<bytes>]
+#   source   partition name (PARTNAME, e.g. nvdata) of a partition with ext4
+#   bytes    take only the first <bytes> bytes
+# State: /var/lib/lisbon/firmware.stand (checksum of the lists); log to the journal.
+# LISBON_ROOT=<dir> works against another root directory (test on the PC, with LISBON_BLOCK=<dir> as /sys/class/block).
+set -u
+R=${LISBON_ROOT:-}
+ZIEL=$R/usr/lib/firmware/updates
+STAND=$R/var/lib/lisbon/firmware.stand
+BLOCK=${LISBON_BLOCK:-/sys/class/block}
+MODUS=${1:-}
+log() { echo "firmware-holen: $*" >&2; }
+
+listen() {
+	for f in "$R"/usr/lib/lisbon/firmware/*.liste "$R"/etc/lisbon/firmware/*.liste; do
+		[ -f "$f" ] || continue
+		n=${f##*/}
+		[ "${f#"$R"/usr/}" != "$f" ] && [ -f "$R/etc/lisbon/firmware/$n" ] && continue
+		echo "$f"
+	done
+}
+eintraege() { for f in $(listen); do sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$f"; done; }
+pruefsumme() { eintraege | sha256sum | cut -c1-16; }
+
+# fast way: all targets present and lists unchanged
+if [ "$MODUS" = "" ]; then
+	alle=1
+	eintraege | while read -r q p z b; do [ -s "$ZIEL/$z" ] || exit 1; done || alle=0
+	[ $alle = 1 ] && [ "$(cat "$STAND" 2>/dev/null)" = "$(pruefsumme)" ] && exit 0
+fi
+
+# block device of a partition name
+partition() {
+	for u in "$BLOCK"/*/uevent; do
+		[ "$(sed -n 's/^PARTNAME=//p' "$u")" = "$1" ] || continue
+		d=$(sed -n 's/^DEVNAME=//p' "$u")
+		echo "${LISBON_DEV:-/dev}/$d"; return 0
+	done
+	return 1
+}
+# source -> block device for debugfs, result in $QUELLE
+quelle() {
+	QUELLE=$(partition "$1") && return 0
+	log "Quelle $1: keine Partition $1"; return 1
+}
+
+[ "$MODUS" = --zeige ] || mkdir -p "$ZIEL" "$(dirname "$STAND")"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/firmware-holen.XXXXXX") || exit 1
+trap 'rm -rf "$TMP"' EXIT
+fehler=0 neu=0
+for q in $(eintraege | awk '{print $1}' | sort -u); do
+	quelle "$q" || { fehler=$((fehler + 1)); continue; }
+	eintraege | awk -v q="$q" '$1 == q' > "$TMP/liste"
+	i=0
+	while read -r _ p z b; do
+		i=$((i + 1))
+		if [ "$MODUS" = --zeige ]; then echo "$QUELLE:$p -> $ZIEL/$z${b:+ ($b Bytes)}"; continue; fi
+		[ "$MODUS" != --neu ] && [ -s "$ZIEL/$z" ] && continue
+		rm -f "$TMP/$i"
+		debugfs -c -R "dump $p $TMP/$i" "$QUELLE" >/dev/null 2>&1
+		[ -s "$TMP/$i" ] || { log "$q:$p fehlt"; fehler=$((fehler + 1)); continue; }
+		if [ -n "${b:-}" ]; then head -c "$b" "$TMP/$i" > "$TMP/$i.k" && mv "$TMP/$i.k" "$TMP/$i"; fi
+		mkdir -p "$(dirname "$ZIEL/$z")"
+		install -m 644 "$TMP/$i" "$ZIEL/$z.neu" && mv "$ZIEL/$z.neu" "$ZIEL/$z" || { fehler=$((fehler + 1)); continue; }
+		neu=$((neu + 1))
+		log "$z ($(stat -c %s "$ZIEL/$z") Bytes) aus $q"
+	done < "$TMP/liste"
+done
+[ "$MODUS" = --zeige ] && exit 0
+[ $fehler = 0 ] && pruefsumme > "$STAND"
+log "$neu Dateien geholt, $fehler Fehler"
+[ $fehler = 0 ]

@@ -1,0 +1,7 @@
+[Unit]
+Description=lisbon: active themes of the start profile
+Documentation=file:/usr/lib/lisbon/lisbon-profil
+After=lisbon-profil.service
+
+[Install]
+WantedBy=multi-user.target

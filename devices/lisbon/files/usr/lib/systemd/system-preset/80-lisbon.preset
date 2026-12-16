@@ -1,0 +1,32 @@
+# lisbon: base system
+enable lisbon-profil.service
+enable lisbon-themen.target
+enable lisbon-wache.service
+enable lisbon-bootok.service
+enable lisbon-markboot.service
+enable lisbon-erststart.service
+enable tuxling-installer-update.service
+enable systemd-timesyncd.service
+enable ssh.service
+# units of the themes: not enabled for good, the theme target pulls them (lisbon-profil-generator)
+disable plasmalogin.service
+disable NetworkManager.service
+disable NetworkManager-wait-online.service
+disable ModemManager.service
+disable bluetooth.service
+disable neard.service
+disable wpa_supplicant.service
+disable iio-sensor-proxy.service
+disable ccci-speech.service
+disable lisbon-kamera-exemplar.service
+disable lisbon-kamera-exemplar@.service
+# splash (plymouth): masked through /usr/share/tuxling/etc/systemd/system (links from /etc/systemd/system)
+# start on demand over D-Bus, need not be in the start path
+disable udisks2.service
+disable accounts-daemon.service
+# only slows the start
+disable e2scrub_reap.service
+disable apt-daily.timer
+disable apt-daily-upgrade.timer
+disable man-db.timer
+disable dpkg-db-backup.timer

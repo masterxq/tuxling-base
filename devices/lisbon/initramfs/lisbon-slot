@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lisbon-slot - slot lk started from: prints a or b, from androidboot.slot_suffix=_a|_b of the
+# kernel command line (lk appends it on every start). Returns 1 without output if it is missing, invalid
+# or contradictory: then there is no rootfs area in super and no stock data (no fallback to
+# a fixed slot, it could be the one of Android). Users: init, lisbon-super, installer image.
+# LISBON_CMDLINE=<file> is read instead of /proc/cmdline (tests on the PC, tests/start/initramfs/).
+set -u -f
+s=""
+for w in $(cat "${LISBON_CMDLINE:-/proc/cmdline}" 2>/dev/null); do
+	case "$w" in
+		androidboot.slot_suffix=_a) n=a ;;
+		androidboot.slot_suffix=_b) n=b ;;
+		androidboot.slot_suffix=*) exit 1 ;;
+		*) continue ;;
+	esac
+	[ -z "$s" ] || [ "$s" = "$n" ] || exit 1
+	s=$n
+done
+[ -n "$s" ] || exit 1
+echo "$s"

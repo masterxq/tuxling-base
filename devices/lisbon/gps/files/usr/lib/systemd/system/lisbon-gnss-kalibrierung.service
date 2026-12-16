@@ -1,0 +1,10 @@
+[Unit]
+Description=lisbon: calibration value of the GNSS receiver from the NV copy of the modem
+# The NV copy (lisbon-modem-nvcopy) is readable for root only; the service lisbon-gnss gets a copy of the value
+# in its data directory. Without the NV copy the step is skipped (engine without the calibration value).
+ConditionPathExists=/var/lib/lisbon-modem/nv/nvdata/md/NVRAM/CALIBRAT/ML4A_000
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/install -d -o lisbon-gnss -g lisbon-gnss -m 0700 /var/lib/lisbon-gnss
+ExecStart=/usr/bin/install -o lisbon-gnss -g lisbon-gnss -m 0400 /var/lib/lisbon-modem/nv/nvdata/md/NVRAM/CALIBRAT/ML4A_000 /var/lib/lisbon-gnss/ml4a.cal

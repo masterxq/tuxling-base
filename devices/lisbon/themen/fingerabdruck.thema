@@ -1,0 +1,12 @@
+BESCHREIBUNG="Fingerabdruck (TEE-Treiber, FPC-Sensor, fprintd; Hersteller-Laufzeit aus den Stock-Daten)"
+# udev loads the modules through the device aliases of the DT nodes mobicore and fingerprint. The services run in the
+# root /usr/lib/lisbon/fingerabdruck/wurzel with the vendor parts from /run/lisbon-stock/fingerabdruck
+# (docs/fingerabdruck.md); without them they do not start, only the modules load, fprintd finds no device. If the
+# theme is off, the units are masked.
+MODULE="lisbon_mobicore lisbon_fpc"
+LADEN=""
+UNITS="lisbon-fpc-tee.service lisbon-fpc-ident.service lisbon-fpc-bridge.service lisbon-fpc-hal.service lisbon-fpc-abgleich.service"
+SPERRE=""
+BRAUCHT=""
+WACHE=0
+STAND=bereit

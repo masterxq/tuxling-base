@@ -1,0 +1,12 @@
+# Camera (docs/kamera.md): libcamera (version of the package source tuxling, lisbon: handler mtkisp50), tools
+# (cam, qcam, media-ctl, v4l2-ctl, gst-launch-1.0), connection to GStreamer and PipeWire. The camera app is in the
+# list of the user interface.
+libcamera-tools
+libcamera-ipa
+libcamera-v4l2
+v4l-utils
+gstreamer1.0-libcamera
+pipewire-libcamera
+gstreamer1.0-tools
+# calibration scripts of the devices (lisbon: /usr/lib/lisbon/kamera-exemplar)
+python3

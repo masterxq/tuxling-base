@@ -1,0 +1,9 @@
+# tuxling: shipped as /usr/share/tuxling/etc/apt/preferences.d/tuxling, /etc holds a link to it; every update replaces it.
+# Own settings belong in a separate file in /etc/apt/preferences.d/. To replace this file, remove the link and put a
+# copy in its place; the copy then misses later changes.
+# tuxling: what our package source carries always comes from there, also when Debian or Mobian have a higher
+# version (a priority above 1000 also allows the step back for that). No fixed version: "apt upgrade" takes
+# every new version of the source.
+Package: *
+Pin: origin codeberg.org
+Pin-Priority: 1001

@@ -1,0 +1,351 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lisbon-installer-oem - device side of the fastboot service in the installer image (helper of lisbon-fastboot).
+# Interface with the installer on the PC: docs/installer.md.
+#
+#   getvar <name> | getvar-alle
+#   flash <partition>                  firmware and boot of the own slot, vendor_boot_<s> (stock data); never the
+#                                      other slot
+#   oem inhalt                         key=value lines: slot, stock data of both slots, sizes, root file system, GPT,
+#                                      battery
+#   oem lesen <partition> <offset> <bytes>        read-only, result for "fastboot get_staged"
+#   oem pruefsumme <partition> <offset> <bytes>   sha256 of a range
+#   oem kopieren <name> <bytes> <sha256>          <name>_<other slot> to <name>_<own slot> (firmware only)
+#   oem gpt-userdata <bytes>                      size of userdata (lisbon-gpt), only before a root file system
+#   oem einstellungen                             key=value file from the download into the root file system
+#   oem protokoll                                 log of this start for "fastboot get_staged"
+#   strom-pruefen|strom-ziel <art> <bytes>        stream targets: rootfs (tar.gz), test
+#   lesestrom-quelle rootfs                       tar.gz of /mobian (backup)
+#   neustart system|bootloader
+# Environment from lisbon-fastboot: FASTBOOT_STAGED, FASTBOOT_STAGED_BYTES, FASTBOOT_UPLOAD, FASTBOOT_ERGEBNIS.
+# Lines on stdout go to the PC as INFO; "FEHLER: <text>" is the failure text. Tests on the PC: LISBON_SYS,
+# LISBON_DEV, LISBON_CMDLINE, LISBON_MP (mount point of the area), LISBON_TEST=1 (neustart only logs, no device
+# mapper).
+set -u
+SYS=${LISBON_SYS:-/sys}
+DEV=${LISBON_DEV:-/dev}
+# every slot partition of the stock package except boot; the PC writes lk last
+FIRMWARE="md1img scp sspm spmfw tee dtbo gz audio_dsp cam_vpu1 cam_vpu2 cam_vpu3 logo vbmeta vbmeta_system lk"
+MAXLESEN=268435456
+MP=${LISBON_MP:-/mnt/super}
+stirb() { echo "FEHLER: $*"; exit 1; }
+ergebnis() { [ -n "${FASTBOOT_ERGEBNIS:-}" ] && echo "$*" > "$FASTBOOT_ERGEBNIS"; echo "lisbon-installer-oem: $*" >&2; }
+find_part() {
+	for u in "$SYS"/class/block/*/uevent; do
+		[ "$(sed -n 's/^PARTNAME=//p' "$u")" = "$1" ] && { sed -n 's/^DEVNAME=//p' "$u"; return 0; }
+	done
+	return 1
+}
+psize() { d=$(find_part "$1") && echo $(($(cat "$SYS/class/block/$d/size") * 512)); }
+zahl() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
+SLOT=$(lisbon-slot 2>/dev/null) || SLOT=""
+ANDERER=""
+case "$SLOT" in a) ANDERER=b ;; b) ANDERER=a ;; esac
+eigen() { [ -n "$SLOT" ] || stirb "no slot suffix from lk (androidboot.slot_suffix missing)"; }
+
+akku() {
+	for p in "$SYS"/class/power_supply/*; do
+		[ "$(cat "$p/type" 2>/dev/null)" = Battery ] || continue
+		case "$1" in
+			soc) cat "$p/capacity" 2>/dev/null && return 0 ;;
+			mv) v=$(cat "$p/voltage_now" 2>/dev/null) && echo $((v / 1000)) && return 0 ;;
+		esac
+	done
+	return 1
+}
+
+getvar() {
+	case "$1" in
+		current-slot) eigen; echo "$SLOT" ;;
+		slot-count) echo 2 ;;
+		slot-suffixes) echo "_a,_b" ;;
+		has-slot:*|is-logical:*) echo no ;;
+		partition-type:*) find_part "${1#*:}" > /dev/null || exit 1; echo raw ;;
+		partition-size:*) s=$(psize "${1#*:}") || exit 1; printf '0x%x\n' "$s" ;;
+		battery-soc) akku soc || exit 1 ;;
+		battery-voltage) akku mv || exit 1 ;;
+		installer-version) cat /etc/lisbon-installer-version 2>/dev/null || echo unknown ;;
+		*) exit 1 ;;
+	esac
+}
+
+# ---- protected writes ----------------------------------------------------------------------------------------------
+flash() {
+	p=$1
+	eigen
+	f=${FASTBOOT_STAGED:?}
+	# fastboot splits files larger than max-download-size into sparse images: only whole raw images are written
+	[ "$(od -An -tx4 -N4 "$f" | tr -d ' ')" != ed26ff3a ] || stirb "$p: image larger than max-download-size (sparse) is not written"
+	case "$p" in
+		vendor_boot_$SLOT) lisbon-stock-schreiben "$f"; exit $? ;;
+		boot_$SLOT)
+			[ "$(head -c 8 "$f")" = "ANDROID!" ] || stirb "$p: not a boot image (header ANDROID! missing)" ;;
+		*_$SLOT)
+			ok=0; for n in $FIRMWARE; do [ "$p" = "${n}_$SLOT" ] && ok=1; done
+			[ $ok = 1 ] || stirb "$p: not allowed (only $FIRMWARE, boot and vendor_boot of slot $SLOT)" ;;
+		*) stirb "$p: only partitions of the own slot $SLOT" ;;
+	esac
+	lisbon-schreiben "$p" "$f"
+}
+
+kopieren() {
+	n=$1 bytes=$2 sha=$3
+	eigen
+	ok=0; for x in $FIRMWARE; do [ "$n" = "$x" ] && ok=1; done
+	[ $ok = 1 ] || stirb "$n: kopieren only for $FIRMWARE"
+	zahl "$bytes" || stirb "invalid length"
+	q=$(find_part "${n}_$ANDERER") || stirb "${n}_$ANDERER missing"
+	t=${FASTBOOT_DIR:-/tmp}/kopie.img
+	dd if="$DEV/$q" of="$t" bs=1M iflag=count_bytes,fullblock count="$bytes" 2>/dev/null
+	[ "$(wc -c < "$t")" = "$bytes" ] || { rm -f "$t"; stirb "${n}_$ANDERER shorter than $bytes bytes"; }
+	[ "$(sha256sum "$t" | cut -d' ' -f1)" = "$sha" ] || { rm -f "$t"; stirb "${n}_$ANDERER is not the expected version (sha256)"; }
+	lisbon-schreiben "${n}_$SLOT" "$t"; rc=$?
+	rm -f "$t"
+	exit $rc
+}
+
+# ---- reading -------------------------------------------------------------------------------------------------------
+lesbar() {
+	case "$1" in
+		userdata|metadata|*[!A-Za-z0-9_]*|'') stirb "$1: not readable" ;;
+	esac
+	find_part "$1" || stirb "$1: unknown partition"
+}
+
+lesen() {
+	d=$(lesbar "$1") || { echo "$d"; exit 1; }
+	zahl "$2" && zahl "$3" && [ "$3" -gt 0 ] && [ "$3" -le $MAXLESEN ] || stirb "lesen <partition> <offset> <bytes> (at most $MAXLESEN)"
+	g=$(psize "$1")
+	[ $(($2 + $3)) -le "$g" ] || stirb "$1: range outside ($g bytes)"
+	dd if="$DEV/$d" of="${FASTBOOT_UPLOAD:?}" bs=1M iflag=skip_bytes,count_bytes,fullblock skip="$2" count="$3" 2>/dev/null
+	[ "$(wc -c < "$FASTBOOT_UPLOAD")" = "$3" ] || stirb "$1: not readable"
+	echo "bytes=$3"
+}
+
+pruefsumme() {
+	d=$(lesbar "$1") || { echo "$d"; exit 1; }
+	zahl "$2" && zahl "$3" || stirb "pruefsumme <partition> <offset> <bytes>"
+	g=$(psize "$1")
+	[ $(($2 + $3)) -le "$g" ] || stirb "$1: range outside ($g bytes)"
+	echo "sha256=$(dd if="$DEV/$d" bs=1M iflag=skip_bytes,count_bytes,fullblock skip="$2" count="$3" 2>/dev/null | sha256sum | cut -d' ' -f1)"
+}
+
+# ---- root file system area ----------------------------------------------------------------------------------------
+# BEREICH: arguments of lisbon-lpdm for the area (behind userdata, else the own slot in super), empty if none
+bereich() {
+	BEREICH=""
+	lisbon-lpdm hinter-userdata pruefen > /dev/null 2>&1; rc=$?
+	if [ $rc = 0 ]; then BEREICH="hinter-userdata abbilden"; ORT=behind-userdata; return 0; fi
+	[ $rc = 4 ] || { ORT="table-differs"; return 1; }
+	s=$(find_part super) && [ -n "$SLOT" ] || { ORT=none; return 1; }
+	lisbon-lpdm pruefen "$DEV/$s" "$SLOT" > /dev/null 2>&1 || { ORT=none; return 1; }
+	BEREICH="abbilden $DEV/$s $SLOT"; ORT=super
+}
+
+# mounts the area read-only at $1; returns 1 without file system
+ro_einhaengen() {
+	[ -c "$DEV/mapper/control" ] || insmod /lib/lisbon-dm/dm-mod.ko 2>/dev/null
+	lisbon-lpdm entfernen 2>/dev/null
+	o=$(lisbon-lpdm $BEREICH --ro 2>/dev/null) || return 1
+	g=$(echo "$o" | sed -n 's/^geraet \([^ ]*\) .*/\1/p')
+	mkdir -p "$1"
+	blkid "$DEV/$g" 2>/dev/null | grep -q 'LABEL="lisbon-root"' && mount -t ext4 -o ro,noload "$DEV/$g" "$1" 2>/dev/null \
+		|| { lisbon-lpdm entfernen; return 1; }
+}
+ro_aushaengen() { umount "$1" 2>/dev/null; lisbon-lpdm entfernen 2>/dev/null; }
+
+inhalt() {
+	echo "slot=${SLOT:-?}"
+	echo "installer=$(getvar installer-version)"
+	for x in a b; do
+		vb=$(find_part "vendor_boot_$x") || { echo "vendor_boot_$x=missing"; continue; }
+		if k=$(lisbon-stock kopf "$DEV/$vb" 2>/dev/null); then
+			echo "$k" | sed -n -e "s/^stock=/vendor_boot_$x.stock=/p" -e "s/^komponenten=/vendor_boot_$x.components=/p" \
+				-e "s/^installer=/vendor_boot_$x.installer=/p"
+		else
+			echo "vendor_boot_$x=empty"
+		fi
+		for n in $FIRMWARE boot vendor_boot; do s=$(psize "${n}_$x") && echo "size.${n}_$x=$s"; done
+	done
+	# partitions without slot suffix (device data such as nvdata, persist, utagsBackup; backup on the PC)
+	for u in "$SYS"/class/block/*/uevent; do
+		p=$(sed -n 's/^PARTNAME=//p' "$u")
+		case "$p" in ''|*_a|*_b) continue ;; esac
+		s=$(psize "$p") && echo "size.$p=$s"
+	done
+	lisbon-gpt zeigen 2>/dev/null | sed 's/^/gpt./'
+	if [ -n "${LISBON_TEST:-}" ]; then
+		echo "rootfs.location=test"
+	elif bereich; then
+		echo "rootfs.location=$ORT"
+		if ro_einhaengen /mnt/inhalt; then
+			M=/mnt/inhalt/mobian
+			if [ -f $M/etc/lisbon-rootfs ]; then
+				sed -n 's/^stand=/rootfs.version=/p' $M/etc/lisbon-rootfs
+				echo "rootfs.kernel=$(ls $M/usr/lib/modules 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
+			else
+				echo "rootfs.version=empty"
+			fi
+			df -k /mnt/inhalt | awk 'NR == 2 {print "rootfs.bytes=" $2 * 1024; print "rootfs.used=" $3 * 1024}'
+			ro_aushaengen /mnt/inhalt
+		else
+			echo "rootfs.version=no-filesystem"
+		fi
+	else
+		echo "rootfs.location=$ORT"
+	fi
+	v=$(akku soc) && echo "battery.percent=$v"
+	v=$(akku mv) && echo "battery.mv=$v"
+	return 0
+}
+
+gpt_userdata() {
+	zahl "$1" || stirb "gpt-userdata <bytes>"
+	lu=$(lisbon-gpt zeigen | sed -n 's/^lu=//p') || stirb "GPT not readable"
+	[ -n "$lu" ] || { lisbon-gpt zeigen; exit 1; }
+	lun=${lu##*/}
+	rw=$(for b in "$SYS"/class/block/*; do
+		case "${b##*/}" in loop*|ram*|zram*) continue ;; esac
+		[ "$(cat "$b/ro" 2>/dev/null)" = 0 ] && echo "${b##*/}"; done | tr '\n' ' ')
+	[ -z "$rw" ] || stirb "writable before the write: $rw"
+	[ -z "$(ls "$DEV/mapper" 2>/dev/null | grep -v control)" ] || stirb "root file system area is mapped (restart first)"
+	blockdev --setrw "$DEV/$lun" || stirb "write protection of the LU cannot be lifted"
+	lisbon-gpt --geraet "$DEV/$lun" userdata "$1" --ja; rc=$?
+	blockdev --flushbufs "$DEV/$lun"
+	blockdev --setro "$DEV/$lun"
+	[ "$(cat "$SYS/class/block/$lun/ro")" = 1 ] || stirb "LU still writable after the write"
+	[ $rc = 0 ] || exit 1
+	echo "restart so that bootloader and kernel read the table"
+}
+
+# ---- settings ------------------------------------------------------------------------------------------------------
+# key=value lines: name, pin, ssh_schluessel (repeatable), update.<key> (order for the update through the installer
+# after the first start: /var/lib/tuxling/installer/update.conf with the lines <key>=<value>, read by
+# /usr/lib/tuxling/installer-update)
+einstellungen() {
+	f=${FASTBOOT_STAGED:?no data}
+	wert() { sed -n "s/^$1=//p" "$f" | head -n 1; }
+	name=$(wert name) pin=$(wert pin)
+	case "$name" in *[!a-z0-9-]*) stirb "phone name: only a-z, 0-9 and -" ;; esac
+	case "$pin" in *:*) stirb "PIN with a colon" ;; esac
+	! grep '^update\.' "$f" | grep -qv '^update\.[a-z]*=[0-9A-Za-z .:+_~-]*$' || stirb "invalid update order"
+	if [ -n "$pin" ]; then
+		h=$(cryptpw -m sha512 "$pin") && [ -n "$h" ] || stirb "PIN cannot be hashed"
+	fi
+	lisbon-super einhaengen > /dev/null || stirb "root file system cannot be mounted"
+	M=$MP/mobian
+	[ -f $M/etc/lisbon-rootfs ] || { lisbon-super aushaengen > /dev/null; stirb "no root file system in the area"; }
+	if [ -n "$name" ]; then
+		echo "$name" > $M/etc/hostname
+		if grep -q '^127\.0\.1\.1' $M/etc/hosts; then sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$name/" $M/etc/hosts
+		else printf '127.0.1.1\t%s\n' "$name" >> $M/etc/hosts; fi
+		echo "name=$name"
+	fi
+	if [ -n "$pin" ]; then
+		awk -F: -v OFS=: -v h="$h" -v t=$(($(date +%s) / 86400)) '$1 == "mobian" { $2 = h; $3 = t } { print }' $M/etc/shadow > $M/etc/shadow.neu \
+			&& grep -q '^mobian:\$6\$' $M/etc/shadow.neu && cat $M/etc/shadow.neu > $M/etc/shadow && rm -f $M/etc/shadow.neu || { rm -f $M/etc/shadow.neu; lisbon-super aushaengen > /dev/null; stirb "PIN not set"; }
+		echo "pin=set"
+	fi
+	if grep -q '^ssh_schluessel=' "$f"; then
+		mkdir -p $M/root/.ssh
+		chmod 700 $M/root/.ssh
+		sed -n 's/^ssh_schluessel=//p' "$f" | while read -r k; do
+			grep -qxF "$k" $M/root/.ssh/authorized_keys 2>/dev/null || echo "$k" >> $M/root/.ssh/authorized_keys
+		done
+		chmod 600 $M/root/.ssh/authorized_keys
+		echo "ssh=$(grep -c . $M/root/.ssh/authorized_keys) keys"
+	fi
+	if grep -q '^update\.' "$f"; then
+		mkdir -p $M/var/lib/tuxling/installer
+		sed -n 's/^update\.//p' "$f" > $M/var/lib/tuxling/installer/update.conf
+		chmod 600 $M/var/lib/tuxling/installer/update.conf
+		echo "update=after the first start"
+	fi
+	sync
+	lisbon-super aushaengen > /dev/null
+	rm -f "$f"
+}
+
+# ---- streams -------------------------------------------------------------------------------------------------------
+strom_pruefen() {
+	case "$1" in
+		rootfs)
+			out=$(lisbon-super anlegen --ja --bei-bedarf 2>&1 < /dev/null); rc=$?
+			echo "$out" >&2
+			if [ $rc != 0 ]; then
+				g=$(echo "$out" | sed -n -e 's/^KEIN-PLATZ: //p' -e 's/^ABWEICHUNG: /Metadaten: /p' -e 's/^lisbon-super: FEHLER: //p' | tail -n 1)
+				stirb "slot ${SLOT:-?}: root file system area not created: ${g:-lisbon-super anlegen rc=$rc}"
+			fi ;;
+		test) ;;
+		*) stirb "unknown stream $1" ;;
+	esac
+}
+
+strom_ziel() {
+	case "$1" in
+		rootfs)
+			out=$(lisbon-super einspielen - 2>&1); rc=$?
+			echo "$out" >&2
+			if [ $rc = 0 ]; then
+				ergebnis "$(echo "$out" | sed -n 's/^lisbon-super: eingespielt: /installed: /p' | tail -n 1)"
+			else
+				ergebnis "slot ${SLOT:-?}: root file system not installed: $(echo "$out" | sed -n 's/^lisbon-super: FEHLER: //p' | tail -n 1)"
+			fi
+			exit $rc ;;
+		test)
+			n=$(wc -c | tr -d ' ')
+			[ "$n" = "$2" ] || { ergebnis "test: $n of $2 bytes"; exit 1; }
+			ergebnis "test: $n bytes arrived" ;;
+		*) ergebnis "unknown stream $1"; exit 1 ;;
+	esac
+}
+
+lesestrom_quelle() {
+	[ "$1" = rootfs ] || { ergebnis "unknown read stream $1"; exit 1; }
+	if [ -n "${LISBON_TEST:-}" ]; then tar -c -f - -C "$MP" mobian | gzip -1; return; fi
+	bereich || { ergebnis "no root file system area"; exit 1; }
+	ro_einhaengen /mnt/sicherung || { ergebnis "no root file system in the area"; exit 1; }
+	tar -c -f - -C /mnt/sicherung mobian | gzip -1; rc=$?
+	ro_aushaengen /mnt/sicherung
+	[ $rc = 0 ] || { ergebnis "tar rc=$rc"; exit 1; }
+}
+
+neustart() {
+	sync
+	if [ -n "${LISBON_TEST:-}" ]; then echo "neustart $1" >> "${LISBON_TEST_LOG:-/dev/null}"; return 0; fi
+	umount /mnt/super /mnt/inhalt /mnt/sicherung 2>/dev/null
+	lisbon-lpdm entfernen 2>/dev/null
+	if [ "$1" = bootloader ]; then reboot-bootloader || lisbon-pmic reboot-bootloader; else reboot -f; fi
+}
+
+protokoll() {
+	{ echo "### init"; cat /tmp/init.log 2>/dev/null; echo "### fastboot"; cat /tmp/fastboot.log 2>/dev/null
+	  echo "### dmesg"; dmesg 2>/dev/null | tail -n 400; } > "${FASTBOOT_UPLOAD:?}"
+	echo "bytes=$(wc -c < "$FASTBOOT_UPLOAD")"
+}
+
+case "${1:-}" in
+	getvar) getvar "${2:-}" ;;
+	getvar-alle)
+		for v in current-slot slot-count slot-suffixes battery-soc battery-voltage installer-version; do
+			x=$(getvar $v 2>/dev/null) && echo "$v: $x"
+		done ;;
+	flash) flash "${2:-}" ;;
+	oem)
+		shift
+		case "${1:-}" in
+			inhalt) inhalt ;;
+			lesen) lesen "${2:-}" "${3:-}" "${4:-}" ;;
+			pruefsumme) pruefsumme "${2:-}" "${3:-}" "${4:-}" ;;
+			kopieren) kopieren "${2:-}" "${3:-}" "${4:-}" ;;
+			gpt-userdata) gpt_userdata "${2:-}" ;;
+			einstellungen) einstellungen ;;
+			protokoll) protokoll ;;
+			*) stirb "oem ${1:-}: unknown" ;;
+		esac ;;
+	strom-pruefen) strom_pruefen "${2:-}" "${3:-}" ;;
+	strom-ziel) strom_ziel "${2:-}" "${3:-}" ;;
+	lesestrom-quelle) lesestrom_quelle "${2:-}" ;;
+	neustart) neustart "${2:-system}" ;;
+	*) echo "FEHLER: ${1:-}: unknown"; exit 2 ;;
+esac

@@ -1,0 +1,5 @@
+# Plasma (bluedevil): delivery state Bluetooth off. At the session start bluedevil restores the state stored
+# here; without an entry "not blocked" holds, and the session lifts the rfkill block of
+# 61-lisbon-funk.rules again. bluedevil rewrites the file with the current state at the end of the session.
+[General]
+bluetoothBlocked=true

@@ -1,0 +1,12 @@
+[Unit]
+Description=tuxling: update through tuxling-installer right after the installation
+ConditionPathExists=/var/lib/tuxling/installer/update.conf
+After=lisbon-erststart.service systemd-networkd.service NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/tuxling/installer-update
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

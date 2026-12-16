@@ -1,0 +1,27 @@
+# USB network to the PC (gadget RNDIS). The addresses come from the serial number of the phone: a /30 in
+# 172.16.0.0/16 (phone .1, the PC gets .2 by DHCP) and a ULA /64 announced to the PC without default route; written by
+# /usr/lib/tuxling/usb-gadget as the runtime drop-in 50-tuxling-usb.network.d/adressen.conf. No router, no DNS: the
+# PC keeps its own uplink. mDNS announces the host name on this link only (ssh <hostname>.local).
+[Match]
+Name=usb0 rndis0
+
+[Network]
+DHCPServer=yes
+ConfigureWithoutCarrier=yes
+LinkLocalAddressing=ipv6
+IPv6AcceptRA=no
+IPv6SendRA=yes
+MulticastDNS=yes
+LLMNR=no
+
+[DHCPServer]
+PoolOffset=2
+PoolSize=1
+EmitDNS=no
+EmitRouter=no
+EmitNTP=no
+
+[IPv6SendRA]
+RouterLifetimeSec=0
+EmitDNS=no
+EmitDomains=no

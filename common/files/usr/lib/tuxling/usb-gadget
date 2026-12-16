@@ -1,0 +1,106 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# USB gadget of every tuxling phone: configfs, 18d1:d001, RNDIS + ACM. Serial number, MAC addresses and IP addresses
+# come from usb-netz (derived from the serial number of the phone), so several phones on one PC each get their own
+# interface and network there. The addresses go to systemd-networkd as a runtime drop-in for
+# 50-tuxling-usb.network (DHCP for the PC, router advertisement without default route, mDNS), the console is
+# serial-getty@ttyGS0 (udev rule 60-tuxling-usb.rules).
+# Device values (manufacturer and product string, preferred UDC): /usr/share/tuxling/default/tuxling-usb of the device
+# package, overridden by /etc/default/tuxling-usb. Without a preferred UDC the first one in /sys/class/udc is used.
+# A gadget the initramfs already bound with the same identity is taken over. One with another identity (initramfs of
+# an older boot image) gets the network function anew: MAC addresses can only be set before the function is part of a
+# configuration. The ACM function stays, so an open console keeps its tty.
+# Usage: usb-gadget start|stop
+set -u
+G=/sys/kernel/config/usb_gadget/g1
+DROPIN=/run/systemd/network/50-tuxling-usb.network.d
+USB_MANUFACTURER=tuxling
+USB_PRODUCT="tuxling Linux"
+USB_UDC=
+for f in /usr/share/tuxling/default/tuxling-usb /etc/default/tuxling-usb; do [ -r $f ] && . $f; done
+eval "$(/usr/lib/tuxling/usb-netz)"
+
+netz_konfig() {
+	mkdir -p $DROPIN
+	cat > $DROPIN/.adressen.conf <<EOF
+# written by /usr/lib/tuxling/usb-gadget from the serial number
+[Network]
+Address=$IP4/$IP4_PREFIXLEN
+Address=$IP6/64
+
+[IPv6Prefix]
+Prefix=$IP6_PREFIX
+EOF
+	mv $DROPIN/.adressen.conf $DROPIN/adressen.conf
+	# networkd already running (gadget came after it): load the drop-in
+	if systemctl -q is-active systemd-networkd.service 2>/dev/null; then
+		networkctl reload 2>/dev/null || echo "networkctl reload gescheitert" >&2
+	fi
+}
+
+add_func() {
+	f=$1
+	[ -d $G/functions/$f ] || mkdir $G/functions/$f || { echo "Funktion $f nicht verfuegbar" >&2; return 1; }
+	[ -e $G/configs/c.1/$f ] && return 0
+	case $f in
+		rndis.*|ecm.*|ncm.*)
+			echo $HOST_MAC > $G/functions/$f/host_addr || echo "host_addr fuer $f nicht gesetzt" >&2
+			echo $DEV_MAC > $G/functions/$f/dev_addr || echo "dev_addr fuer $f nicht gesetzt" >&2 ;;
+	esac
+	ln -s $G/functions/$f $G/configs/c.1/
+}
+
+# bound gadget with another identity: unbind, replace the network function, bind again
+umbauen() {
+	udc=$1
+	echo "" > $G/UDC || return 1
+	for l in $G/configs/c.1/*.usb0; do
+		[ -L "$l" ] || continue
+		f=${l##*/}
+		rm "$l"
+		case $f in rndis.*|ecm.*|ncm.*) rmdir $G/functions/$f || echo "Funktion $f bleibt" >&2 ;; esac
+	done
+	echo "$SERIAL" > $G/strings/0x409/serialnumber
+	add_func rndis.usb0
+	for f in acm.usb0 gser.usb0; do [ -d $G/functions/$f ] && { add_func $f; break; }; done
+	echo "$udc" > $G/UDC || return 1
+	echo "Gadget mit Kennung aus der Seriennummer neu an $udc gebunden"
+}
+
+start() {
+	netz_konfig
+	[ -d /sys/kernel/config/usb_gadget ] || modprobe -q libcomposite
+	[ -d /sys/kernel/config/usb_gadget ] || { echo "configfs usb_gadget fehlt" >&2; return 1; }
+	if [ -e $G/UDC ] && [ -n "$(cat $G/UDC 2>/dev/null)" ]; then
+		udc=$(cat $G/UDC)
+		mac=""
+		for l in $G/configs/c.1/rndis.* $G/configs/c.1/ecm.* $G/configs/c.1/ncm.*; do
+			[ -L "$l" ] && mac=$(cat $l/dev_addr 2>/dev/null) && break
+		done
+		if [ "$mac" = "$DEV_MAC" ] && [ "$(cat $G/strings/0x409/serialnumber 2>/dev/null)" = "$SERIAL" ]; then
+			echo "Gadget ist schon aktiv ($udc), wird uebernommen"; return 0
+		fi
+		umbauen "$udc"; return
+	fi
+	UDC=$USB_UDC
+	[ -n "$UDC" ] && [ -e /sys/class/udc/$UDC ] || UDC=$(ls /sys/class/udc 2>/dev/null | head -n1)
+	[ -n "$UDC" ] || { echo "kein USB-Geraetecontroller, nichts zu tun"; return 0; }
+	mkdir -p $G || return 1
+	echo 0x18d1 > $G/idVendor
+	echo 0xd001 > $G/idProduct
+	mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409
+	echo "$USB_MANUFACTURER" > $G/strings/0x409/manufacturer
+	echo "$USB_PRODUCT" > $G/strings/0x409/product
+	echo "$SERIAL" > $G/strings/0x409/serialnumber
+	echo "net+serial" > $G/configs/c.1/strings/0x409/configuration
+	add_func rndis.usb0
+	add_func acm.usb0
+	echo "$UDC" > $G/UDC || return 1
+	echo "Gadget an $UDC gebunden"
+}
+
+case "${1:-}" in
+	start) start ;;
+	stop) [ -e $G/UDC ] && echo "" > $G/UDC 2>/dev/null; exit 0 ;;
+	*) echo "Aufruf: $0 start|stop" >&2; exit 2 ;;
+esac

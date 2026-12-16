@@ -1,0 +1,13 @@
+# Calibration of the sensors on the sensor hub of this device (nvcfg). Format: firmware-holen.
+# lisbon-scp-hub reads the files when it binds (request_firmware) and sends the values after every start of the hub.
+# Proximity: threshold high, low, covered, free
+nvcfg /sensor/ps_cali.json   lisbon/sensor/ps_cali.json
+# Light: scale * 1000
+nvcfg /sensor/als_cali.json  lisbon/sensor/als_cali.json
+# Acceleration: factory offset (m/s^2 * 1000) and bias (m/s^2)
+nvcfg /sensor/acc_cali.json  lisbon/sensor/acc_cali.json
+nvcfg /sensor/acc_bias.json  lisbon/sensor/acc_bias.json
+# Gyro: bias (rad/s), start value of the bias tracking in the hub
+nvcfg /sensor/gyro_bias.json lisbon/sensor/gyro_bias.json
+# Compass: hard iron offset (uT)
+nvcfg /sensor/mag_bias.json  lisbon/sensor/mag_bias.json

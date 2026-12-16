@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Card inserted or removed: lisbon-mdinit checks the slots after every report of the modem (+ESIMS) and writes
+# a changed set of cards to /run/lisbon-modem/karten-neu (so does lisbon-modem at the service start when other
+# cards are inserted than the last time); lisbon-modem-karten.service takes it over.
+# Pulled in by lisbon-modem.service (Wants), ends with it.
+[Unit]
+Description=lisbon: watch for an inserted or removed SIM card
+Documentation=file:/usr/lib/lisbon/modem/lisbon-modem
+# No default dependencies: otherwise systemd orders the unit before paths.target, and with After= above the
+# whole start (basic.target) hangs on it until the modem reports READY.
+DefaultDependencies=no
+PartOf=lisbon-modem.service
+After=lisbon-modem.service
+
+[Path]
+PathExists=/run/lisbon-modem/karten-neu
+Unit=lisbon-modem-karten.service

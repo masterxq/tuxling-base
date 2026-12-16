@@ -1,0 +1,12 @@
+[Unit]
+Description=lisbon: set-up at the first start (SSH host keys, file capabilities)
+ConditionPathExists=!/var/lib/lisbon/erststart
+Before=ssh.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/lisbon/erststart
+
+[Install]
+WantedBy=multi-user.target

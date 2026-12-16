@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Select one SIM slot of the dual-SIM Qualcomm modem before qcom-modem-setup binds the primary
+# provisioning session, and power down the card in the other slot.
+#
+# ModemManager (qcom-soc plugin) uses only the primary GW session. With a second powered card that has
+# no provisioning session it reports "SIM identifier has changed" on every enable and re-probes the
+# modem forever, so only the selected card stays powered. The power state is not persistent: the
+# modem powers every slot again after its next start.
+#
+# Settings: defaults in /usr/share/tuxling/default/tuxling-sim, overridden by /etc/default/tuxling-sim.
+# SIM_SLOT: 1 or 2, or empty for the first slot with a card.
+# SIM_WAIT: seconds to wait for a card after the modem came up (cards need a few seconds).
+
+SIM_SLOT=
+SIM_WAIT=30
+for f in /usr/share/tuxling/default/tuxling-sim /etc/default/tuxling-sim; do [ -r $f ] && . $f; done
+
+Q="qmicli --silent -p -d qrtr://0"
+
+n=0
+until $Q --uim-noop >/dev/null 2>&1; do
+	n=$((n + 1))
+	[ $n -ge 45 ] && { echo "E: no modem"; exit 2; }
+	sleep 1
+done
+
+# Physical slot status lists one block per slot: "Physical slot N:" followed by "Card status: ...".
+present_slots() {
+	$Q --uim-get-slot-status 2>/dev/null | awk '
+		/Physical slot [0-9]+:/ { s = $3; sub(":", "", s) }
+		/Card status: present/ { print s }'
+}
+
+n=0
+slots=$(present_slots)
+while [ -z "$slots" ] && [ $n -lt "$SIM_WAIT" ]; do
+	sleep 1
+	n=$((n + 1))
+	slots=$(present_slots)
+done
+echo "I: cards in slot(s): $(echo ${slots:-none}) after $n s"
+
+if [ -n "$slots" ]; then
+	keep=$SIM_SLOT
+	if [ -z "$keep" ] || ! echo "$slots" | grep -qx "$keep"; then
+		keep=$(echo "$slots" | head -n1)
+	fi
+	for s in $slots; do
+		[ "$s" = "$keep" ] && continue
+		echo "I: powering down the card in slot $s"
+		$Q --uim-sim-power-off="$s" >/dev/null || echo "W: power down of slot $s failed"
+	done
+	# Wait until the remaining card reports through the card status that qcom-modem-setup reads.
+	n=0
+	until $Q --uim-get-card-status 2>/dev/null | grep -Fq "Card state: 'present'"; do
+		n=$((n + 1))
+		[ $n -ge 10 ] && break
+		sleep 1
+	done
+fi
+
+exec /usr/bin/qcom-modem-setup

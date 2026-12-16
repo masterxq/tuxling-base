@@ -1,0 +1,7 @@
+BESCHREIBUNG="Oberflaeche: Plasma Mobile ueber Plasma Login (Start: graphical.target)"
+MODULE=""
+LADEN=""
+UNITS="plasmalogin.service"
+BRAUCHT=""
+WACHE=0
+STAND=bereit

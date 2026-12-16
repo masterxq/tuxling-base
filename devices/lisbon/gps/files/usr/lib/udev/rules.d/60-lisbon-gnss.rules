@@ -1,0 +1,2 @@
+# GNSS receiver (mtk-connac1-gps): only for the service lisbon-gnss
+SUBSYSTEM=="misc", KERNEL=="stpgps", OWNER="root", GROUP="lisbon-gnss", MODE="0660"

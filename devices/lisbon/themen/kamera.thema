@@ -1,0 +1,19 @@
+BESCHREIBUNG="Kamera (seninf, CAMSV, CSI-PHY, Sensoren, Hardware-ISP DIP): Module ueber udev, libcamera mit Handler mtkisp50"
+# Everything through udev: chains of the four cameras (sensors, CSI PHY, seninf, CAMSV), hardware ISP (DIP, mtk_dip_mt6785
+# with v4l2_isp and videobuf2_vmalloc), multi-frame blender (MFB, mtk_mfb_mt6785) and hardware JPEG encoder (mtk_jpeg
+# with mtk_jpeg_enc_hw/_dec_hw and v4l2_mem2mem, node mtk-jpeg-enc) load through their device aliases (docs/kamera.md,
+# docs/isp-mfb.md). Macro and ultra wide share seninf input 0 through two switchable media links (after the
+# start the macro link is active). libcamera settings below /etc/libcamera, lens parameters of mtk_seninf in
+# /usr/lib/modprobe.d/lisbon.conf.
+# lisbon_camera_probe (chip ID of the other cameras) loads only by hand; it does not bind to a sensor its
+# V4L2 driver has bound already and skips it.
+# Per-unit calibration (kamera-exemplar): udev starts the services through the nvmem of the module EEPROMs or the
+# sensor OTPs (61-lisbon-kamera-exemplar.rules), therefore in SPERRE instead of UNITS: the theme target does not pull
+# them early, and with the theme off they are masked.
+MODULE="mc v4l2_dv_timings videodev v4l2_async v4l2_fwnode v4l2_cci videobuf2_common videobuf2_memops videobuf2_v4l2 videobuf2_dma_contig phy_mtk_mipi_csi_0_5 ov16a1q ov64b40 s5k4h7 s5k5e9 mtk_seninf mtk_camsv videobuf2_vmalloc v4l2_isp mtk_dip_mt6785 mtk_mfb_mt6785 v4l2_mem2mem mtk_jpeg mtk_jpeg_enc_hw mtk_jpeg_dec_hw dw9719 at24 lisbon_camera_probe"
+LADEN=""
+UNITS=""
+SPERRE="lisbon-kamera-exemplar.service lisbon-kamera-exemplar@s5k5e9.service lisbon-kamera-exemplar@s5k4h7.service"
+BRAUCHT=""
+WACHE=0
+STAND=bereit

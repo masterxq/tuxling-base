@@ -1,0 +1,12 @@
+[Unit]
+Description=tuxling: USB gadget (RNDIS network + serial console)
+DefaultDependencies=no
+After=sys-kernel-config.mount systemd-modules-load.service
+Wants=sys-kernel-config.mount
+Before=network-pre.target systemd-networkd.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/tuxling/usb-gadget start

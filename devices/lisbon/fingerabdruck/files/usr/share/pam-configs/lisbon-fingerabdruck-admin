@@ -1,0 +1,7 @@
+Name: Fingerabdruck fuer Admin-Abfragen (lisbon, ADMIN in /etc/lisbon/fingerabdruck.conf)
+Default: yes
+Priority: 270
+Auth-Type: Primary
+Auth:
+	[success=ignore default=1]	pam_lisbon_finger.so admin
+	[success=end default=ignore]	pam_fprintd.so max-tries=3 timeout=10

@@ -1,0 +1,158 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# gesten [--kamera <desktop-datei>] [--lampe <led>]
+# Actions for the gestures of the sensor hub (lisbon-scp-hub, module parameter "gestures"):
+#   camera gesture (twist twice)   -> key KEY_CAMERA on the device "SCP gestures": start the camera app. The user
+#                                    interface switches the display on through the key (wake = input).
+#   chop twice (chop chop)         -> MSC_GESTURE 77 on the device "SCP gesture events": torch on/off. The display
+#                                    stays off; while the torch is on, a logind inhibitor keeps the system awake.
+# The devices are not opened exclusively. If they are missing (hub not there yet, module reloaded), the service
+# looks for them again every 10 s.
+import argparse
+import glob
+import os
+import select
+import struct
+import subprocess
+import sys
+import time
+
+EV = struct.Struct("qqHHi")	# struct input_event, 64 Bit
+EV_SYN, EV_KEY, EV_MSC = 0, 1, 4
+MSC_GESTURE, MSC_RAW = 2, 3
+KEY_CAMERA = 212
+TYPE_CHOPCHOP = 77
+KEYS = "SCP gestures"
+EVENTS = "SCP gesture events"
+DEBOUNCE = 2.0		# s between two actions of the same gesture
+RESCAN = 10		# s
+
+
+def log(text):
+	print(text, file=sys.stderr, flush=True)
+
+
+def find(name):
+	for d in glob.glob("/sys/class/input/input*"):
+		try:
+			with open(d + "/name") as f:
+				if f.read().strip() != name:
+					continue
+		except OSError:
+			continue
+		for ev in glob.glob(d + "/event*"):
+			return "/dev/input/" + os.path.basename(ev)
+	return None
+
+
+class Lampe:
+	def __init__(self, led):
+		self.led = led
+		self.halter = None
+
+	def lesen(self, datei):
+		with open("/sys/class/leds/%s/%s" % (self.led, datei)) as f:
+			return int(f.read())
+
+	def setzen(self, wert):
+		subprocess.run(["busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+				"org.freedesktop.login1.Session", "SetBrightness", "ssu", "leds", self.led, str(wert)],
+			       check=True, stdin=subprocess.DEVNULL)
+
+	def schalten(self):
+		try:
+			an = self.lesen("brightness") == 0
+			self.setzen(self.lesen("max_brightness") if an else 0)
+		except (OSError, ValueError, subprocess.CalledProcessError) as e:
+			log("Taschenlampe %s: %s" % (self.led, e))
+			return
+		log("Taschenlampe %s" % ("an" if an else "aus"))
+		if an and self.halter is None:
+			self.halter = subprocess.Popen(["systemd-inhibit", "--what=sleep", "--who=lisbon-gesten",
+							"--why=Taschenlampe", "--mode=block", "sleep", "infinity"],
+						       stdin=subprocess.DEVNULL)
+		elif not an:
+			self.freigeben()
+
+	def freigeben(self):
+		if self.halter is not None:
+			self.halter.terminate()
+			self.halter.wait()
+			self.halter = None
+
+	def pruefen(self):
+		# switched off elsewhere (camera app, quick setting): release the inhibitor
+		if self.halter is not None:
+			try:
+				if self.lesen("brightness") == 0:
+					log("Taschenlampe anderswo ausgeschaltet")
+					self.freigeben()
+			except (OSError, ValueError):
+				self.freigeben()
+
+
+def main():
+	ap = argparse.ArgumentParser()
+	ap.add_argument("--kamera", default="/usr/share/applications/omacam.desktop")
+	ap.add_argument("--lampe", default="white:flash-1")
+	args = ap.parse_args()
+	lampe = Lampe(args.lampe)
+	fds = {}		# fd -> device name
+	geste = None		# MSC_GESTURE until the SYN
+	roh = 0
+	zuletzt = {}
+	kinder = []		# started camera calls until they have ended
+	while True:
+		kinder = [k for k in kinder if k.poll() is None]
+		for name in (KEYS, EVENTS):
+			if name in fds.values():
+				continue
+			pfad = find(name)
+			if pfad:
+				try:
+					fds[os.open(pfad, os.O_RDONLY)] = name
+					log("%s: %s" % (name, pfad))
+				except OSError as e:
+					log("%s: %s" % (pfad, e))
+		timeout = RESCAN if len(fds) < 2 or lampe.halter or kinder else None
+		bereit, _, _ = select.select(list(fds), [], [], timeout)
+		lampe.pruefen()
+		for fd in bereit:
+			try:
+				data = os.read(fd, EV.size * 32)
+			except OSError:
+				data = b""
+			if not data:
+				log("%s weg" % fds[fd])
+				os.close(fd)
+				del fds[fd]
+				continue
+			for off in range(0, len(data) - EV.size + 1, EV.size):
+				_, _, typ, code, wert = EV.unpack_from(data, off)
+				aktion = None
+				if typ == EV_MSC and code == MSC_GESTURE:
+					geste = wert
+				elif typ == EV_MSC and code == MSC_RAW:
+					roh = wert
+				elif typ == EV_SYN and geste is not None:
+					log("Geste %d (%d)" % (geste, roh))
+					if geste == TYPE_CHOPCHOP:
+						aktion = "lampe"
+					geste = None
+				elif typ == EV_KEY and code == KEY_CAMERA and wert == 1:
+					aktion = "kamera"
+				if aktion is None:
+					continue
+				jetzt = time.monotonic()
+				if jetzt - zuletzt.get(aktion, -DEBOUNCE) < DEBOUNCE:
+					continue
+				zuletzt[aktion] = jetzt
+				if aktion == "lampe":
+					lampe.schalten()
+				else:
+					log("Kamera: %s" % args.kamera)
+					kinder.append(subprocess.Popen(["kioclient", "exec", args.kamera],
+								       stdin=subprocess.DEVNULL))
+
+
+main()

@@ -1,0 +1,29 @@
+# Packages that exist only in the package source tuxling (not in Debian or Mobian), for every device; those of a
+# device are in devices/<codename>/pakete/tuxling/eigene.list.
+#
+# camera app for the hardware ISP (fork omacam, branch opacam); replaces plasma-camera
+omacam
+# Signal client for Plasma Mobile (project sigmo, own repository)
+sigmo
+# on-screen keyboard Keyloom with suggestion bar and dictation (pocket-debs, recipe plasma-keyboard); plasma-mobile of the
+# package source makes it the default keyboard when it is installed. Models German and English: word prediction
+# and speech recognition
+keyloom
+keyloom-prediction-de
+keyloom-speech-de
+keyloom-prediction-en
+keyloom-speech-en
+# Rule for background apps and sleep (project lull, own repository): common windows, freezing of the apps in
+# dark wake-ups with an allow list, attribution of the wake-up packets (system service lull-system), wake-up statistics
+# (lullctl); works with powerdevil of pocket-debs (wakeupHandled)
+lull
+# battery current and energy over time with sleep phases and wake-up sources (project vigil, own repository): the
+# service vigild records the charge counter, app to look things up
+vigil
+# contact store for all apps (project contactstore, own repository): service contactstored (SQLite, accounts and
+# address books, CardDAV sync only while awake), KPeople source for contacts, dialer and Spacebar; takes over
+# the vCards of kpeoplevcard at the first start
+contactstore
+# online accounts (pocket-debs, recipe konlineaccounts): service and settings page, gives contactstore the
+# CardDAV accounts (Nextcloud); passwords through the secret service (ksecretd of kwallet6)
+konlineaccounts

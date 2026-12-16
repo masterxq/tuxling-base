@@ -1,0 +1,7 @@
+BESCHREIBUNG="LVTS-Temperaturfuehler, CCI-Taktregelung, Type-C/PD, PSCI-Idle"
+MODULE="lvts_thermal mtk_cci_devfreq tcpci_mt6360"
+LADEN=""
+UNITS="lisbon-cpuidle.service"
+BRAUCHT=""
+WACHE=0
+STAND=bereit

@@ -1,0 +1,17 @@
+[Unit]
+Description=lisbon: report the running slot as started successfully to the bootloader (A/B counter, kernel probation)
+# Without the report the bootloader counts the starts of the Linux slot down and starts the other slot in the end.
+# The script waits for lisbon-bootok and then 5 min of running time, writes to misc at most once per counter value
+# and confirms a new kernel (tuxling-kernel-select). If the service ends before through a clean
+# shutdown, ExecStop gives the try of this start back: "--shutdown" checks itself that markboot was still
+# running (MAINPID set; after the end of markboot ExecStop runs without it) and that the system shuts down.
+After=lisbon-bootok.service
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/lisbon/markboot
+ExecStop=-/usr/sbin/tuxling-kernel-select --shutdown
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

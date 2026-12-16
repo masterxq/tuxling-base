@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Verdict of the everyday watcher: tuxling-alltag [-s hours] [-v]
+exec python3 /usr/lib/tuxling/alltag-waechter/alltag-auswertung.py "$@" /var/lib/alltag-waechter

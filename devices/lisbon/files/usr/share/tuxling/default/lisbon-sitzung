@@ -1,0 +1,4 @@
+# Defaults for the environment of the session (/usr/lib/systemd/user-environment-generators/60-lisbon-sitzung).
+# Own values in /etc/default/lisbon-sitzung (same keys, read after this file).
+# LISBON_SITZUNG_RENDERER=soft   force software rendering (else: gl if panfrost is loaded)
+# KWIN_DRM_DEVICES=/dev/dri/cardN   fix the card (else: /dev/dri/lisbon-anzeige)

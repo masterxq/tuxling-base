@@ -1,0 +1,13 @@
+[Unit]
+Description=tuxling: host name (default from the serial number)
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=sysinit.target systemd-resolved.service systemd-networkd.service systemd-hostnamed.service network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/tuxling/rechnername
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,13 @@
+BESCHREIBUNG="Sensor-Hub SCP (Beschleunigung, Gyro, Kompass, Licht, Naehe) als IIO, iio-sensor-proxy"
+# Everything through udev: mtk_scp through the device alias of the SCP node, lisbon_scp_hub through the child node sensor-hub
+# (starts the SCP), lisbon_scp_iio through the auxiliary device the hub creates after the first set-up.
+# The udev rule of the package starts iio-sensor-proxy as soon as a sensor appears. lisbon-firmware.service fetches
+# the factory calibration of light and proximity from nvcfg (firmware/sensoren.liste).
+# lisbon_sensor_probe (probing from the AP) is listed only so that it stays blocked.
+MODULE="mtk_scp mtk_scp_ipi mtk_rpmsg lisbon_scp_hub lisbon_scp_iio lisbon_sensor_probe"
+LADEN=""
+UNITS="lisbon-firmware.service"
+SPERRE="iio-sensor-proxy.service"
+BRAUCHT=""
+WACHE=0
+STAND=bereit

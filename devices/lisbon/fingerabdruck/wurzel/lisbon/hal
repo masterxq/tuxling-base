@@ -1,0 +1,24 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Starts the HAL of the detected sensor (lisbon-fpc-hal.service): vendor.hw.fps.ident from lisbon-fpc-ident.service.
+# "hal merken" (after the set-up): a Chipone sensor that got this far counts without a detection run from now on
+# (persist/fps/vendor_id).
+set -eu
+sensor=$(/bin/busybox cat /run/lisbon-props/vendor.hw.fps.ident 2>/dev/null || true)
+if [ "${1:-}" = merken ]; then
+	if [ "$sensor" = chipone ]; then
+		/bin/busybox mkdir -p /mnt/vendor/persist/fps
+		echo chipone > /mnt/vendor/persist/fps/vendor_id
+	fi
+	exit 0
+fi
+export LD_LIBRARY_PATH=/vendor/lib64:/system/lib64:/lisbon/lib
+export LD_PRELOAD=/lisbon/lib/liblisbon-propshim.so
+case "$sensor" in
+fpc)	exec /system/bin/linker64 /vendor/bin/hw/android.hardware.biometrics.fingerprint@2.1-service-fpc ;;
+chipone)
+	# loads its module fpsensor_fingerprint through libhardware from /vendor/lib64/hw
+	exec /system/bin/linker64 /vendor/bin/hw/android.hardware.biometrics.fingerprint@2.1-service-chipone ;;
+esac
+echo "kein Sensor erkannt" >&2
+exit 1

@@ -1,0 +1,5 @@
+// tuxling: shipped as /usr/share/tuxling/etc/apt/apt.conf.d/80lisbon-locales, /etc holds a link to it; every update replaces it.
+// Own settings belong in a separate file in /etc/apt/apt.conf.d/. To replace this file, remove the link and put a
+// copy in its place; the copy then misses later changes.
+// restore the locales de/en after every dpkg run (an update of locales-all deletes them)
+DPkg::Post-Invoke { "if [ -x /usr/lib/lisbon/locales-erzeugen ]; then /usr/lib/lisbon/locales-erzeugen; fi"; };

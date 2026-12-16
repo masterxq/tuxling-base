@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Passes the parameters of the gesture detection of the sensor hub (thresholds from the stock data,
+# /run/lisbon-stock/sensoren) when lisbon-scp-hub binds; the driver sends them again after every restart of the SCP.
+# Without the stock data gesten-parameter does nothing and the hub works with its own defaults.
+ACTION=="bind", SUBSYSTEM=="platform", DRIVER=="lisbon-scp-hub", RUN+="/usr/lib/lisbon/gesten-parameter $sys$devpath"

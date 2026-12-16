@@ -1,0 +1,6 @@
+[Unit]
+Description=lisbon: Refresh GNSS orbit assistance daily
+
+[Timer]
+OnCalendar=*-*-* 04:15:00 UTC
+Persistent=yes

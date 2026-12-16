@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Host name of the phone: /etc/hostname as set by the installer or the user. Without one (missing, empty, localhost,
+# the Mobian default "mobian" or the image default IMAGE_HOSTNAME from /usr/share/tuxling/default/tuxling-usb) the
+# default tuxling-<last 4 characters of the serial number> from usb-netz is written.
+# Sets the running host name and the 127.0.1.1 line of /etc/hosts to match. systemd-resolved announces the name per
+# mDNS on the USB network (50-tuxling-usb.network).
+set -u
+IMAGE_HOSTNAME=
+for f in /usr/share/tuxling/default/tuxling-usb /etc/default/tuxling-usb; do [ -r $f ] && . $f; done
+name=$(sed -n '/^[[:space:]]*#/d; s/[[:space:]]//g; /./{p;q}' /etc/hostname 2>/dev/null)
+case "$name" in
+	""|localhost|mobian|"$IMAGE_HOSTNAME")
+		eval "$(/usr/lib/tuxling/usb-netz)"
+		name=$NAME
+		echo "$name" > /etc/hostname.neu && mv /etc/hostname.neu /etc/hostname
+		echo "Rechnername $name gesetzt" ;;
+esac
+[ "$(cat /proc/sys/kernel/hostname)" = "$name" ] || echo "$name" > /proc/sys/kernel/hostname
+if [ -f /etc/hosts ] && ! grep -q -E "^127\.0\.1\.1[[:space:]]+$name([[:space:]]|\$)" /etc/hosts; then
+	if grep -q '^127\.0\.1\.1[[:space:]]' /etc/hosts; then
+		sed "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\t$name/" /etc/hosts > /etc/hosts.neu
+	else
+		{ cat /etc/hosts; printf '127.0.1.1\t%s\n' "$name"; } > /etc/hosts.neu
+	fi
+	mv /etc/hosts.neu /etc/hosts
+fi

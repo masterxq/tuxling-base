@@ -1,0 +1,22 @@
+# tuxling: shipped as /usr/share/tuxling/etc/dpkg/dpkg.cfg.d/lisbon-schlank, /etc holds a link to it; every update replaces it.
+# Own settings belong in a separate file in /etc/dpkg/dpkg.cfg.d/. To replace this file, remove the link and put a
+# copy in its place; the copy then misses later changes.
+# Space in the rootfs area (5.2 GB): only German and English language data, no documentation and manual pages.
+# Licence texts (copyright) stay. Holds for the build (mmdebstrap loads the file before) and for every later apt.
+path-exclude=/usr/share/doc/*
+path-include=/usr/share/doc/*/copyright
+path-exclude=/usr/share/man/*
+path-exclude=/usr/share/info/*
+path-exclude=/usr/share/locale/*
+path-include=/usr/share/locale/locale.alias
+path-include=/usr/share/locale/de/*
+path-include=/usr/share/locale/de_DE/*
+path-include=/usr/share/locale/en/*
+path-include=/usr/share/locale/en_GB/*
+path-include=/usr/share/locale/en_US/*
+# locales-all (mobian-base depends on it): none of its ready-made locales. They point at each other through
+# symlinks, single ones cannot be kept. /usr/lib/lisbon/locales-erzeugen creates de/en with localedef,
+# at the build and after every dpkg run (apt.conf.d/80lisbon-locales): an update of locales-all deletes them because
+# the paths belong to it. C.utf8 comes from libc6.
+path-exclude=/usr/lib/locale/*
+path-include=/usr/lib/locale/C.utf8/*

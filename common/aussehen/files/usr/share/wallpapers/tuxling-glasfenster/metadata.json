@@ -1,0 +1,12 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "masterxq"
+            }
+        ],
+        "Id": "tuxling-glasfenster",
+        "License": "CC-BY-SA-4.0",
+        "Name": "tuxling Glasfenster"
+    }
+}

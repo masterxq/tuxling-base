@@ -1,0 +1,4 @@
+# Calibration of the connectivity part (consys) of this device. Format: firmware-holen.
+# The firmware of WMT, WLAN (gen4m) and Bluetooth comes from the stock data (/run/lisbon-stock/firmware).
+# WLAN calibration (gen4m parameter nvram, default mediatek/lisbon/WIFI_NVRAM)
+nvdata /APCFG/APRDEB/WIFI mediatek/lisbon/WIFI_NVRAM 2048

@@ -1,0 +1,21 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Starts the TEE service of the manufacturer in the runtime root (lisbon-fpc-tee.service, docs/fingerabdruck.md).
+# Program, libraries and trusted applications come from the stock data (/vendor, /system).
+# Loaded secure drivers: the set tried on the device (prefixes of the file names in /vendor/app/mcRegistry).
+set -eu
+set --
+for prefix in 060900 020f00 051200 020b00 030c00 401883 070600 080700 074070 9073f0 502017; do
+	for driver in /vendor/app/mcRegistry/"$prefix"*.drbin; do
+		[ -f "$driver" ] && set -- "$@" -r "$driver"
+	done
+done
+export LD_LIBRARY_PATH=/vendor/lib64:/system/lib64:/lisbon/lib
+export LD_PRELOAD=/lisbon/lib/liblisbon-propshim.so
+export MC_AUTH_TOKEN_PATH=/mnt/vendor/persist/mobicore
+/bin/busybox mkdir -p /mnt/vendor/persist/mobicore /mnt/vendor/persist/mcRegistry /data/vendor/mcRegistry
+# Registry (default without -p): first /data/vendor/mcRegistry (writable, /var/lib/lisbon-fpc),
+# then /vendor/app/mcRegistry. The first path carries the secure store Store_0.tf (TbStorage/), which the
+# gatekeeper needs; if it lies below the read-only /vendor, enrolling fails (gatekeeper -3).
+# --P1: Store_1.tf in persist; without it no secure driver loads (the sensor detection fails).
+exec /system/bin/linker64 /vendor/bin/mcDriverDaemon --P1 /mnt/vendor/persist/mcRegistry "$@"

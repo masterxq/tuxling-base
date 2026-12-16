@@ -1,0 +1,11 @@
+[Unit]
+Description=lisbon: create the default wallet without a password
+ConditionPathExists=!%h/.local/share/kwalletd/kdewallet.kwl
+Before=graphical-session-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/lisbon/brieftasche-anlegen
+
+[Install]
+WantedBy=graphical-session-pre.target

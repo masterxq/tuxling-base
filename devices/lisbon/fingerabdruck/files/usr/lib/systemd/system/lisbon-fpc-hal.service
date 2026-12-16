@@ -1,0 +1,57 @@
+# Fingerprint: HAL of the manufacturer for the detected sensor, FPC or Chipone (from the stock data,
+# docs/fingerabdruck.md).
+[Unit]
+Description=Fingerabdruck: HAL
+ConditionPathExists=/run/lisbon-stock/fingerabdruck/vendor/bin/hw/fpc_ident
+Requires=lisbon-fpc-bridge.service lisbon-fpc-ident.service
+After=lisbon-fpc-bridge.service lisbon-fpc-ident.service
+Before=fprintd.service
+
+[Service]
+Type=simple
+# preparation in the runtime root (busybox): wait for the socket of the bridge, property, work folder of the HAL
+ExecStartPre=/bin/busybox timeout 10 /bin/busybox sh -c 'until [ -S /run/lisbon-fpc/bridge.sock ]; do /bin/busybox sleep 0.2; done'
+ExecStartPre=/bin/busybox sh -c 'printf true > /run/lisbon-props/ro.hidl.enabled; /bin/busybox mkdir -p -m 0700 /data/vendor/.fps /data/fpc /data/fpc_tpl'
+ExecStart=/bin/busybox sh /lisbon/hal
+# active only when the bridge has set up the HAL (fprintd looks for devices only at its own start)
+ExecStartPost=/bin/busybox timeout 20 /bin/busybox sh -c 'until /lisbon/bin/lisbon-fpc-bridge client /run/lisbon-fpc/bridge.sock HELLO >/dev/null 2>&1; do /bin/busybox sleep 0.5; done'
+# a Chipone sensor that got this far counts without a detection run from now on
+ExecStartPost=/bin/busybox sh /lisbon/hal merken
+Environment=LD_LIBRARY_PATH=/vendor/lib64:/system/lib64:/lisbon/lib
+Environment=LD_PRELOAD=/lisbon/lib/liblisbon-propshim.so
+Restart=on-failure
+RestartSec=3
+# Runtime root: from the image only mount points and the own parts (/lisbon); busybox (busybox-static), bionic (/system) and
+# the vendor parts (/vendor) read-only from the stock data. Own /dev, no network, no capabilities.
+RootDirectory=/usr/lib/lisbon/fingerabdruck/wurzel
+BindReadOnlyPaths=/run/lisbon-stock/fingerabdruck/system:/system /run/lisbon-stock/fingerabdruck/vendor:/vendor /usr/bin/busybox:/bin/busybox
+MountAPIVFS=yes
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+StateDirectory=lisbon-fpc lisbon-fpc/data lisbon-fpc/persist
+StateDirectoryMode=0700
+RuntimeDirectory=lisbon-fpc lisbon-fpc/props
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+BindPaths=/var/lib/lisbon-fpc/data:/data /var/lib/lisbon-fpc/persist:/mnt/vendor/persist
+BindPaths=/run/lisbon-fpc/props:/run/lisbon-props /run/lisbon-fpc
+DeviceAllow=/dev/hwbinder rw
+DeviceAllow=/dev/mobicore-user rw
+# the HAL creates an input device (uinput) when it opens and stops without one
+DeviceAllow=/dev/uinput rw
+BindPaths=/dev/hwbinder /dev/mobicore-user /dev/uinput
+# sensor lines for the Chipone HAL (kernel driver lisbon-fpc)
+DeviceAllow=/dev/fpsensor rw
+BindPaths=-/dev/fpsensor

@@ -1,0 +1,38 @@
+[Unit]
+Description=lisbon: GNSS receiver (positioning engine, NMEA to the clients of lisbon-gnss.socket)
+Requires=lisbon-gnss.socket
+Wants=lisbon-gnss-kalibrierung.service lisbon-gnss-konfiguration.service
+After=lisbon-gnss.socket lisbon-gnss-kalibrierung.service lisbon-gnss-konfiguration.service
+ConditionPathExists=/run/lisbon-stock/gnss/vendor/lib64/libmnl.so
+
+[Service]
+Type=exec
+# -S: NMEA to the clients of the socket, receiver on only while clients are connected (10 s linger);
+# if rfkill blocks the receiver, the host waits for it to become free again.
+ExecStart=/lisbon/lisbon-mnl-host -S -l 10 -s 60 -c /data/vendor/gps/ml4a.cal -E
+User=lisbon-gnss
+Group=lisbon-gnss
+StateDirectory=lisbon-gnss
+StateDirectoryMode=0700
+# The positioning engine (vendor library libmnl.so) runs in a root directory of its own, without network (own
+# network namespace with lo only), with /dev/stpgps as the only device. The root from the image holds only the host
+# (/lisbon) and empty mount points; bionic (/system) and libmnl.so with its configuration (/vendor) come read-only
+# from the stock data.
+RootDirectory=/usr/lib/lisbon/gnss/wurzel
+BindReadOnlyPaths=/run/lisbon-stock/gnss/system:/system /run/lisbon-stock/gnss/vendor:/vendor
+BindReadOnlyPaths=-/var/cache/lisbon-gnss-epo:/lisbon/epo
+BindReadOnlyPaths=-/usr/share/zoneinfo/leap-seconds.list:/lisbon/leap-seconds.list
+MountAPIVFS=yes
+PrivateDevices=yes
+DeviceAllow=/dev/stpgps rw
+BindPaths=/dev/stpgps
+BindPaths=/var/lib/lisbon-gnss:/data/vendor/gps
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+TimeoutStopSec=15

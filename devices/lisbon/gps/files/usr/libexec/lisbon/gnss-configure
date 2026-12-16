@@ -1,0 +1,57 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from xml.etree import ElementTree as ET
+
+
+def load(path):
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    return ET.parse(path, parser=parser)
+
+
+def configure(stock, state, enabled):
+    try:
+        tree = load(state)
+        from_state = True
+    except (FileNotFoundError, ET.ParseError):
+        tree = load(stock)
+        from_state = False
+
+    for feature in tree.getroot().findall("feature"):
+        if (feature.text or "").strip() == "GnssMode":
+            break
+    else:
+        raise ValueError("GNSS mode missing from the engine configuration")
+
+    config, setting = feature.find("config"), feature.find("setting")
+    if config is None or setting is None:
+        raise ValueError("GNSS mode configuration is incomplete")
+    mode = "6" if enabled else "8"
+    if from_state and config.text == "1" and setting.text == mode:
+        return
+
+    config.text, setting.text = "1", mode
+    with NamedTemporaryFile(dir=state.parent, delete=False) as staged:
+        try:
+            tree.write(staged, encoding="utf-8", xml_declaration=True)
+            staged.flush()
+            os.replace(staged.name, state)
+        finally:
+            Path(staged.name).unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    try:
+        value = os.environ.get("LISBON_GNSS_BEIDOU", "true")
+        if value not in ("true", "false"):
+            raise ValueError("LISBON_GNSS_BEIDOU must be true or false")
+        configure(
+            Path("/run/lisbon-stock/gnss/vendor/etc/MNL_Config.xml"),
+            Path(os.environ["STATE_DIRECTORY"]) / "MNL_Config.xml",
+            value == "true",
+        )
+    except (OSError, ET.ParseError, ValueError) as error:
+        raise SystemExit(f"GNSS configuration failed: {error}")

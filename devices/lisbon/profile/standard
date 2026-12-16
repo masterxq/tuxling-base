@@ -1,0 +1,3 @@
+# Everything. The radio parts load too; whether they transmit is the stored setting of the user (rfkill, NetworkManager).
+# lisbon-profil leaves themes with STAND=offen out until they are accepted.
+anzeige gpu oberflaeche strom netz ton sensoren sar kamera video fingerabdruck suspend wlan bluetooth modem gnss nfc

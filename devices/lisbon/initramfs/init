@@ -1,0 +1,1031 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Initramfs init for mainline on the Moto G60s (lisbon, MT6785). One initramfs for all variants;
+# (boot images with and without touch/charger nodes in the DTB share it),
+# the command line of the boot.img chooses the behaviour:
+#
+#   (no lisbon.ufs)     V: sign of life, USB gadget (RNDIS+ACM, shell on ttyGS0), diagnosis, no flash.
+#                          With a touch/charger DTB (test variants): 60 s drawing test, charger dump + charge guard
+#   lisbon.ufs=list     U: in addition UFS read-only: all block devices --setro, list the partitions,
+#                          mount userdata ro,noload (/mnt/root), report the version of /mobian
+#   lisbon.ufs=root     W/M: as U, then ONLY the rootfs (label lisbon-root) is mounted rw and
+#                          switch_root changes into it; on any error the shell stays (fallback).
+#                          Place of the rootfs (precedence in this order):
+#                          0. area behind userdata (partition table with a smaller userdata): lisbon-lpdm
+#                             checks the partition table of the kernel (exactly the space between userdata and
+#                             flashinfo, no partition in it) and maps it as kernel partition 129 and on top of it
+#                             dm-linear "lisbon-super" (read-only at first). If the table has no such area
+#                             (stock: userdata reaches up to flashinfo) or there is no rootfs: go on with 1.
+#                          1. area of the own slot in super (slot from androidboot.slot_suffix of lk):
+#                             lisbon-lpdm checks the LP metadata and maps ONLY the extents of product_<s>,
+#                             system_<s>, system_ext_<s>, vendor_<s> by the metadata slot of the other slot
+#                             (Android) as dm-linear "lisbon-super" (read-only at first, writable for the
+#                             switch). super, the LUN and all partitions stay --setro. If the metadata
+#                             differ, the area is empty or the slot suffix is missing: nothing is mapped,
+#                             nothing written, go on with 2. No fallback to a fixed slot: lk sets the
+#                             suffix on every start; a guessed slot could be the one of Android.
+#                          2. userdata (ext4, label lisbon-root). Another userdata (Android,
+#                             f2fs) is neither mounted nor made writable.
+#                          First set-up and installation (area behind userdata, else the super area):
+#                          lisbon-super (debug image).
+#                          M = the same with the main DTB (touch + charger): touch probe and charger dump
+#                          only with lisbon.bootdiag (before the switch, only logged), no drawing test
+#   lisbon.debug        with lisbon.ufs=root: NO switch, rootfs read-only below /mnt/root,
+#                          initramfs shell + charge guard (debug image)
+# System: Mobian (Debian, systemd) in the folder /mobian of the rootfs; the root directory of the rootfs holds nothing else.
+#                          Kernel on probation (tuxling-kernel-select): after 3 failed starts the initramfs writes the
+#                          last good image (/boot/tuxling/good) to boot_<s> and restarts (kernel_rueckfall).
+#                          Mobian counts its starts in /mobian/var/lib/lisbon/boot-attempts (lisbon-bootok.service
+#                          clears the counter); after 3 starts in a row without that report one start stays in the
+#                          initramfs shell (counter cleared, the next start tries Mobian again).
+#                          No gates and no modules except dm-mod run here: drivers and ways back are the job
+#                          of udev, systemd and lisbon-profil (docs/mobian.md).
+#
+# Fallback into the initramfs shell (USB ACM ttyGS0, telnet <USB address>) for W/M when: UFS/rootfs
+# is missing, the label is missing, /mobian is missing or incomplete, the write release does not hit exactly the rootfs,
+# the rw mount fails, switch_root fails, or 3 starts in a row without the report lisbon-bootok (see above).
+#
+# Charger mode (only W/M without lisbon.debug): with a charger plugged into the switched-off phone lk
+#   starts with androidboot.mode=charger. The initramfs then stays (charger driver + temperature
+#   guard in the kernel, charge_watch, charge level on tty0, USB shell/telnet stay on) and changes
+#   into the system only on: finger 3 s on the display / power key 2 s (only with the key driver) /
+#   "lisbon-weiter" over USB / PC on USB (gadget configured) after 120 s / error (no charger) after
+#   30 s / charger unplugged (default: go on starting; lisbon.charger_unplug=poweroff|boot|stay or the file
+#   /etc/lisbon/charger-unplug in the rootfs). Switch off: lisbon.nocharger or /etc/lisbon/no-charger-mode.
+#   In charger mode: brightness low, very low after a short time, bright on a touch
+#   (lisbon.chg_bl=<start>,<dim>,<touched>,<seconds>, default 200,20,400,20; never 0 = standby),
+#   CPUs 2-7 offline (lisbon.chg_cpus=all leaves all on), current measurement (lisbon-strom) in the log.
+#   PSCI idle cpu-off is on in charger mode (lisbon.chg_cpuidle=0 leaves it off), off again at the end.
+#   At the end: brightness as before, CPUs online again and the start goes on into the system. CPU_ON after
+#   CPU_OFF works only with the SiP call POWER_DOWN_CORE (mtk_cpu_sip.power_down_core=1, default on
+#   lisbon); if it is off, or with lisbon.chg_exit=reboot: clean restart (reboot -f, nothing mounted
+#   rw) instead of CPU_ON; lisbon.chg_exit=keep: go on with the remaining cores.
+# Test switch of the charger mode: lisbon.charger_test=<s> forces the charger mode without the mark of lk,
+#   the start goes on after <s> seconds at the latest (30..900, default 180), charger unplugged -> always
+#   go on, PC rule (120 s) off; lisbon-weiter / finger 3 s end it earlier.
+#   If the test ends with a restart, "LISBON-CHG-TEST-NEUSTART" is written to pmsg (pstore); if the next
+#   start finds this line in /sys/fs/pstore/pmsg-ramoops-*, it runs through without the test charger mode.
+#
+# Stock data (all variants with lisbon.ufs): as soon as UFS is there, lisbon-stock-laden checks the partition
+#   vendor_boot_<s> of the own slot (read-only) and unpacks the payload to /run/lisbon-stock (tmpfs /run, then
+#   mounted read-only). /run moves to Mobian with the switch (systemd takes over a mounted
+#   /run). The kernel finds firmware there through firmware_class.path=/run/lisbon-stock/firmware (build/images.conf).
+#   Without a valid partition everything goes on, only without these data (docs/stock-daten.md).
+#
+# Installation: an installer image of its own (devices/lisbon/installer, docs/installer.md).
+#
+# Further switches: lisbon.novib (no vibration), lisbon.nofb (no colour bar),
+#   lisbon.quiet (kernel messages no longer on tty0; NOTE: then not in the pstore console either),
+#   lisbon.reboot=N (after N s "reboot -f", pstore test, variant R)
+#
+# Markers "LISBON-ML step=..." go to /tmp/init.log, dmesg and pstore pmsg (/dev/pmsg0).
+# Sign of life: one vibration (V/U/W/M), colour bar in the lower third of the picture through /dev/fb0 (simpledrm):
+#   V blue, U green, W yellow, M turquoise (R/S/A/D/B: grey); text lines on tty0 above it.
+# Full pictures through /dev/mem are not possible: write() to /dev/mem does not work on arm64
+# (valid_phys_addr_range), the picture comes through simpledrm.
+#
+# Restart into the bootloader: "reboot-bootloader" (reboot system call with "bootloader"; works with the
+# reboot-mode of the RTC driver, DTB pmic/ufs) or "lisbon-pmic reboot-bootloader" (sets the
+# RTC bit directly through the PMIC wrapper, independent of the kernel driver).
+
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+/bin/busybox mkdir -p /proc /sys /dev /tmp /run /etc /sbin /usr/bin /usr/sbin /var/lib/misc /root /mnt/root
+/bin/busybox --install -s
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || { mount -t tmpfs tmpfs /dev; mdev -s; }
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /tmp
+# /run as under systemd (tmpfs); moves to Mobian with the switch and carries /run/lisbon-stock there
+mount -t tmpfs -o mode=0755,nosuid,nodev,size=20%,nr_inodes=800k tmpfs /run
+mount -t configfs configfs /sys/kernel/config 2>/dev/null
+mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+hostname lisbon
+echo 'export PS1="lisbon-ml:\w# "' > /etc/profile
+# The console log level stays (the pstore console needs the messages); lisbon.quiet hides them on tty0
+
+LOG=/tmp/init.log
+CMDLINE=$(cat /proc/cmdline)
+has() { case " $CMDLINE " in *" $1 "*) return 0 ;; esac; return 1; }
+val() { for w in $CMDLINE; do case "$w" in "$1"=*) echo "${w#*=}"; return 0 ;; esac; done; return 1; }
+
+log() {
+	m="LISBON-ML [$(cut -d' ' -f1 /proc/uptime)] $*"
+	echo "$m" >> $LOG
+	echo "$m" > /dev/kmsg 2>/dev/null
+	[ -c /dev/pmsg0 ] && echo "$m" > /dev/pmsg0 2>/dev/null
+}
+tty() { [ -c /dev/tty0 ] && echo "$*" > /dev/tty0 2>/dev/null; }
+
+UFS=$(val lisbon.ufs)
+# Slot lk started from (androidboot.slot_suffix=_a|_b, set by lk on every start): decides the rootfs area
+# in super and the partition vendor_boot_<s>. Empty if it is missing (then neither super nor stock data).
+SLOT=$(lisbon-slot) || SLOT=""
+case "$UFS" in
+	"") VARIANT=V ;;
+	list) VARIANT=U ;;
+	root) VARIANT=W ;;
+	*) VARIANT="?"; UFS="" ;;
+esac
+# Touch and charger nodes in the DTB (main DTB and test variants).
+# /proc/device-tree is a symlink (-> /sys/firmware/devicetree/base): busybox find does not follow a
+# symlink given as the starting point and returns nothing then. With such a starting point TSN/CHN
+# stay empty (variant W instead of M, charger mode "no charger in the DTB"). Hence the starting point with "/".
+DTR=/proc/device-tree/
+dt_find() { find $DTR "$@" 2>/dev/null | head -n1; }
+TSN=$(dt_find -maxdepth 3 -path '*/spi@11013000/touchscreen@0')
+CHN=$(dt_find -maxdepth 4 -path '*/i2c@11016000/pmic@34/charger')
+[ -n "$CHN" ] || CHN=$(dt_find -maxdepth 3 -path '*/i2c@11016000/pmic@34')
+[ "$VARIANT" = W ] && { [ -n "$TSN" ] || [ -n "$CHN" ]; } && VARIANT=M
+[ -e /proc/device-tree/vibrator ] || [ -n "$UFS" ] || VARIANT="A/B/D/R/S"
+DEBUG=0
+has lisbon.debug && DEBUG=1
+has lisbon.quiet && dmesg -n 1
+log "step=init variant=$VARIANT debug=$DEBUG kernel=$(uname -r) cmdline=[$CMDLINE]"
+
+# ------------------------------------------------------------------------------------------------
+# Sign of life: vibration + a colour bar + text
+# ------------------------------------------------------------------------------------------------
+VIB=""
+for s in /sys/devices/platform/vibrator/state /sys/devices/platform/*vibrator*/state; do
+	[ -e "$s" ] && { VIB=$s; break; }
+done
+vib() {  # vib <anzahl> <ms>
+	[ -n "$VIB" ] || return 0
+	has lisbon.novib && return 0
+	i=0
+	while [ $i -lt $1 ]; do
+		echo enabled > $VIB 2>/dev/null; usleep $(($2 * 1000)); echo disabled > $VIB 2>/dev/null; usleep 250000
+		i=$((i + 1))
+	done
+}
+vib 1 400
+
+FBS=/sys/class/graphics/fb0
+# fb0band <BGRA as printf octal>: lower third of the display in one colour (simpledrm fbdev)
+fb0band() {
+	[ -c /dev/fb0 ] && [ -e $FBS/virtual_size ] || return 1
+	W=$(cut -d, -f1 $FBS/virtual_size); H=$(cut -d, -f2 $FBS/virtual_size)
+	S=$(cat $FBS/stride 2>/dev/null); [ -n "$S" ] && [ "$S" -gt 0 ] || S=$((W * 4))
+	[ "$(cat $FBS/bits_per_pixel)" = 32 ] || return 1
+	d=$(mktemp -d) || return 1
+	printf "$1" > $d/a; n=1
+	while [ $((n * 2)) -le $W ]; do cat $d/a $d/a > $d/b; mv $d/b $d/a; n=$((n * 2)); done
+	cp $d/a $d/row; head -c $(((W - n) * 4)) $d/a >> $d/row
+	[ $S -gt $((W * 4)) ] && head -c $((S - W * 4)) /dev/zero >> $d/row
+	Y0=$((H * 2 / 3)); BH=$((H - Y0)); r=1; cp $d/row $d/blk
+	while [ $((r * 2)) -le $BH ]; do cat $d/blk $d/blk > $d/b; mv $d/b $d/blk; r=$((r * 2)); done
+	dd if=$d/blk of=/dev/fb0 bs=$S seek=$Y0 conv=notrunc 2>/dev/null
+	[ $r -lt $BH ] && head -c $(((BH - r) * S)) $d/blk | dd of=/dev/fb0 bs=$S seek=$((Y0 + r)) conv=notrunc 2>/dev/null
+	rm -rf $d
+	log "step=fb band ${W}x${H} stride=$S ab Zeile $Y0"
+}
+case $VARIANT in
+	V) COL='\377\000\000\377' ;;   # blau  (Bytes B,G,R,A)
+	U) COL='\000\377\000\377' ;;   # green
+	W) COL='\000\377\377\377' ;;   # gelb
+	M) COL='\377\377\000\377' ;;   # turquoise
+	*) COL='\200\200\200\377' ;;   # grau
+esac
+tty ""
+tty "######## lisbon mainline  Variante $VARIANT$([ $DEBUG = 1 ] && echo ' (lisbon.debug)') ########"
+tty "kernel $(uname -r)"
+FBPID=""
+# Colour bar in the lower third only on request (lisbon.fbband=1, debug images); it disturbed the start
+if [ "$(val lisbon.fbband)" = 1 ] && ! has lisbon.nofb; then
+	( fb0band "$COL" || log "step=fb kein fb0" ) &
+	FBPID=$!
+else
+	log "step=fb band aus (einschalten mit lisbon.fbband=1)"
+fi
+
+# ------------------------------------------------------------------------------------------------
+# Diagnosis (read-only)
+# ------------------------------------------------------------------------------------------------
+D=/tmp/diag.txt
+hx() { hexdump -v -e '4/1 "%02x" " "' "$1" 2>/dev/null | cut -c1-200; }
+{
+	echo "### uname";            uname -a
+	echo "### cmdline";          cat /proc/cmdline
+	echo "### model";            cat /proc/device-tree/model 2>/dev/null; echo
+	echo "### reserved-memory";  ls /proc/device-tree/reserved-memory 2>/dev/null
+	for n in /proc/device-tree/reserved-memory/*/reg; do [ -e "$n" ] && echo "$n: $(hx $n)"; done
+	echo "### chosen";           ls /proc/device-tree/chosen 2>/dev/null
+	echo "### memory";           hx /proc/device-tree/memory/reg; echo
+	echo "### iomem";            cat /proc/iomem
+	echo "### framebuffer";      ls -l /dev/fb* /dev/dri 2>&1; cat /proc/fb 2>&1
+	for a in name virtual_size bits_per_pixel stride; do echo "fb0/$a: $(cat $FBS/$a 2>/dev/null)"; done
+	echo "### udc";              ls /sys/class/udc 2>&1
+	echo "### pstore";           ls -l /sys/fs/pstore 2>&1
+	echo "### rtc";              ls -l /dev/rtc* 2>&1; cat /sys/class/rtc/rtc0/date /sys/class/rtc/rtc0/time 2>&1
+	echo "### reboot-mode";      for p in $(find $DTR -maxdepth 6 -name 'mode-*' 2>/dev/null); do echo "$p: $(hx $p)"; done
+	echo "### regulators";       for r in /sys/class/regulator/regulator.*; do echo "$(cat $r/name 2>/dev/null) $(cat $r/state 2>/dev/null) $(cat $r/microvolts 2>/dev/null)"; done
+	echo "### watchdog";         cat /sys/class/watchdog/watchdog0/state /sys/class/watchdog/watchdog0/timeout 2>&1
+	echo "### deferred";         cat /sys/kernel/debug/devices_deferred 2>/dev/null
+	echo "### platform-drivers"; for d in /sys/bus/platform/drivers/*; do ls $d | grep -q -E "^[0-9a-f]+\.|^[a-z]" && echo "${d##*/}: $(ls $d | grep -v -E '^(bind|unbind|uevent|module|new_id|remove_id)$' | tr '\n' ' ')"; done
+} > $D 2>&1
+RTC=$(cat /sys/class/rtc/rtc0/date 2>/dev/null)T$(cat /sys/class/rtc/rtc0/time 2>/dev/null)
+RBM=$(find $DTR -maxdepth 6 -name 'mode-*' 2>/dev/null | sed 's,.*/,,' | tr '\n' ' ')
+log "step=diag $(wc -l < $D) zeilen rtc0=${RTC} reboot-mode=[${RBM% }]"
+[ -e /proc/device-tree/reserved-memory/mblock-16-pstore ] || log "WARNUNG mblock-16-pstore fehlt: ramoops-Region evtl. nicht reserviert"
+
+PS=$(ls /sys/fs/pstore 2>/dev/null | wc -l)
+if [ "$PS" -gt 0 ]; then
+	mkdir -p /tmp/pstore-prev && cp /sys/fs/pstore/* /tmp/pstore-prev/ 2>/dev/null
+	log "step=pstore-prev dateien=$PS ($(ls /sys/fs/pstore | tr '\n' ' '))"
+fi
+
+# ------------------------------------------------------------------------------------------------
+# USB gadget, any UDC: the first entry in /sys/class/udc
+# ------------------------------------------------------------------------------------------------
+G=/sys/kernel/config/usb_gadget/g1
+UDC=""
+NET=""
+# serial number, MAC and IP addresses derived from the serial number of the phone (same as in Mobian, usb-netz)
+eval "$(usb-netz)"
+gadget() {
+	if ! mkdir -p $G 2>/dev/null; then log "step=gadget FEHLER configfs usb_gadget fehlt"; return 1; fi
+	echo 0x18d1 > $G/idVendor
+	echo 0xd001 > $G/idProduct
+	mkdir -p $G/strings/0x409
+	echo "Motorola" > $G/strings/0x409/manufacturer
+	echo "lisbon Linux mainline" > $G/strings/0x409/product
+	echo "$SERIAL" > $G/strings/0x409/serialnumber
+	mkdir -p $G/configs/c.1/strings/0x409
+	echo "net+serial" > $G/configs/c.1/strings/0x409/configuration
+	for f in rndis.usb0 ncm.usb0 ecm.usb0; do
+		if mkdir $G/functions/$f 2>/dev/null; then
+			echo $HOST_MAC > $G/functions/$f/host_addr 2>/dev/null
+			echo $DEV_MAC > $G/functions/$f/dev_addr 2>/dev/null
+			ln -s $G/functions/$f $G/configs/c.1/ && NET=$f && break
+		fi
+	done
+	SER=""
+	for f in acm.usb0 gser.usb0; do
+		if mkdir $G/functions/$f 2>/dev/null; then ln -s $G/functions/$f $G/configs/c.1/ && SER=$f && break; fi
+	done
+	log "step=gadget funktionen net=$NET serial=$SER"
+	i=0   # the UDC can come late (deferred probe of PHY/regulators): wait up to 30 s
+	while [ $i -lt 60 ]; do
+		UDC=$(ls /sys/class/udc 2>/dev/null | head -n1)
+		[ -n "$UDC" ] && break
+		usleep 500000; i=$((i + 1))
+	done
+	if [ -z "$UDC" ]; then log "step=gadget FEHLER kein UDC nach 30 s"; echo "KEIN UDC" > /tmp/udc; return 1; fi
+	if echo "$UDC" > $G/UDC 2>>$LOG; then
+		log "step=gadget udc=$UDC gebunden"; echo "$UDC gebunden" > /tmp/udc
+	else
+		log "step=gadget FEHLER bind an $UDC"; echo "$UDC FEHLER" > /tmp/udc; return 1
+	fi
+}
+gadget
+GADGET_RC=$?
+
+IF=""
+[ -n "$NET" ] && IF=$(cat $G/functions/$NET/ifname 2>/dev/null)
+case "$IF" in ""|*%d*|"(unnamed"*) IF=$(ls /sys/class/net | grep -E '^(usb|rndis|eth)[0-9]' | head -n1) ;; esac
+if [ -n "$IF" ] && [ -e /sys/class/net/$IF ]; then
+	ifconfig $IF $IP4 netmask $IP4_MASK up
+	printf "start %s\nend %s\ninterface %s\noption subnet %s\nlease_file /var/lib/misc/udhcpd.leases\n" $IP4_PC $IP4_PC $IF $IP4_MASK > /etc/udhcpd.conf
+	touch /var/lib/misc/udhcpd.leases
+	command -v udhcpd >/dev/null && udhcpd /etc/udhcpd.conf 2>>$LOG
+	command -v telnetd >/dev/null && telnetd -l /bin/sh -p 23 2>>$LOG
+	log "step=net $IF $IP4"
+fi
+
+# Shell on ttyGS0 (ACM): the host talks to it on /dev/ttyACM0
+(
+	while true; do
+		[ -c /dev/ttyGS0 ] && setsid sh -c 'exec sh -l </dev/ttyGS0 >/dev/ttyGS0 2>&1'
+		sleep 1
+	done
+) &
+SHELL_LOOP=$!
+
+[ "$GADGET_RC" = 0 ] && vib 3 150
+tty "usb    $(cat /tmp/udc 2>/dev/null)  netz ${IF:-keins}"
+tty "rtc0   ${RTC}   reboot-mode ${RBM:-keiner}"
+tty "Shell  USB-ACM (ttyGS0), telnet $IP4"
+log "step=ready variant=$VARIANT udc=${UDC:-none} gadget=$GADGET_RC net=${IF:-none}"
+
+# ------------------------------------------------------------------------------------------------
+# Touch (main DTB, test images): only evaluated, the driver binds itself
+# (DT spi@11013000/touchscreen@0, firmware ilitek/ILITEK_FW_120hz from /run/lisbon-stock/firmware, see touch_binden)
+# ------------------------------------------------------------------------------------------------
+touch_check() {
+	[ -n "$TSN" ] || return 0
+	i=0   # wait for the asynchronous probe (firmware download), up to 15 s
+	while [ $i -lt 30 ]; do
+		grep -q -l ILITEK /sys/class/input/input*/name 2>/dev/null && break
+		dmesg | grep -q -E "ilitek-tddi-spi.*(probe_only|init failed|failed)" && break
+		usleep 500000; i=$((i + 1))
+	done
+	PID=$(dmesg | sed -n 's/.*ilitek-tddi-spi [^:]*: chip pid \([0-9a-f]*\).*/\1/p' | tail -n1)
+	FWL=$(dmesg | grep -E "ilitek-tddi-spi.*(firmware|crc|ACK|failed|dummy)" | tail -n3 | sed 's/^\[[^]]*\] //' | tr '\n' '|')
+	log "step=touch-probe pid=${PID:-keine} probe_only=$(cat /sys/module/ilitek_tddi_spi/parameters/probe_only 2>/dev/null || echo ?) meldungen=[${FWL%|}]"
+	tty "Touch: Chip-PID ${PID:-KEINE}"
+	if grep -q -l ILITEK /sys/class/input/input*/name 2>/dev/null; then
+		log "step=touch-input ok $(grep -l ILITEK /sys/class/input/input*/name | head -n1 | sed 's,/name,,;s,.*/,,')"
+		if [ "$VARIANT" = V ]; then   # test images: drawing test
+			tty "Touch: bitte 60 s lang auf dem Bildschirm malen (Quadrate)"
+			( touchtest -t 60; tty "Touch-Test fertig (dmesg | grep touch-summary)" ) &
+		else
+			tty "Touch: bereit (Maltest von Hand: touchtest -t 30)"
+		fi
+	else
+		log "step=touch-input keins"
+	fi
+}
+
+# ------------------------------------------------------------------------------------------------
+# Charging (main DTB, test images): charge_dump reads everything once (read-only),
+# charge_watch writes a line every 30 s and acts at the alarm limits. In switch mode
+# (W/M without lisbon.debug) only charge_dump runs.
+# The actual temperature guard (0..45 C) sits in the charger driver and always runs.
+# ------------------------------------------------------------------------------------------------
+charge_dump() {
+	[ -n "$CHN" ] || return 0
+	i=0   # wait for the probe of the charger/ADC drivers (up to 6 s)
+	while [ $i -lt 12 ]; do
+		ls -d /sys/class/power_supply/mt6360-chg* >/dev/null 2>&1 && break
+		usleep 500000; i=$((i + 1))
+	done
+	sleep 1
+	lisbon-power -r > /tmp/power-start.txt 2>&1
+	sed -n '/=== MT6360 Lader/,/=== \/chosen/p' /tmp/power-start.txt | grep -v '^===' | while read -r l; do log "step=mt6360 $l"; done
+	log "step=charge-start $(lisbon-power -l) battid=$(tr -d '\0' < /proc/device-tree/chosen/mmi,battid 2>/dev/null || echo -)"
+	dmesg | grep -E "mt6360-chg|fuel-gauge|generic-adc|mt6359-auxadc|mt6360-adc" | sed 's/^\[[^]]*\] //' | tail -n 12 | while read -r l; do log "step=charge-dmesg $l"; done
+}
+
+charge_watch() {
+	[ -n "$CHN" ] || return 0
+	C=""; for p in /sys/class/power_supply/mt6360-chg*; do [ -e "$p" ] && C=$p; done
+	ALARMED=0
+	while true; do
+		sleep 30
+		L=$(lisbon-power -l)
+		log "step=charge $L"
+		T=$(echo "$L" | sed -n 's/.*temp_mC=\(-\{0,1\}[0-9]*\).*/\1/p')
+		V=$(echo "$L" | sed -n 's/.*bat_mV=\([0-9]*\).*/\1/p')
+		if { [ -n "$T" ] && [ "$T" -gt 54000 ]; } || { [ -n "$V" ] && [ "$V" -gt 4480 ]; }; then
+			log "step=charge ALARM temp_mC=$T bat_mV=$V -> Kabel ziehen"
+			tty "!!! LADE-ALARM: Temp ${T} mC / ${V} mV - USB-Kabel ziehen !!!"
+			if [ -n "$C" ] && [ "$ALARMED" = 0 ]; then
+				echo 0 > $C/online 2>/dev/null && log "step=charge ALARM Lader in Force-Sleep (online=0)"
+			fi
+			ALARMED=1
+			vib 3 600
+		fi
+	done
+}
+
+TOUCHPID=""; CHGPID=""
+if [ "$VARIANT" = W ] || [ "$VARIANT" = M ]; then
+	# in parallel to the UFS scan; before the switch both are waited for (the firmware comes from the
+	# initramfs, the log moves into the rootfs). In switch mode only with lisbon.bootdiag or
+	# lisbon.debug:
+	# touch_check can delay the start by up to 15 s. Without the switch the normal start is
+	# not delayed; the charger mode waits for the charger driver itself (charger_mode).
+	if [ $DEBUG = 1 ] || has lisbon.bootdiag; then
+		touch_check & TOUCHPID=$!
+		charge_dump & CHGPID=$!
+	else
+		log "step=bootdiag aus (touch=${TSN:+ja}${TSN:-nein} lader=${CHN:+ja}${CHN:-nein}; lisbon.bootdiag schaltet Touch-Probe/Laderdump ein)"
+	fi
+else
+	touch_check
+	( charge_dump; charge_watch ) &
+fi
+
+# ------------------------------------------------------------------------------------------------
+# UFS (U/W): write protection first, then only reading
+# ------------------------------------------------------------------------------------------------
+# Set all block devices (whole LUNs and partitions) read-only. A whole LUN with
+# BLKROSET locks all its partitions too (bdev_read_only -> get_disk_ro).
+setro_all() {
+	n=0
+	for b in /sys/class/block/*; do
+		d=${b##*/}
+		case "$d" in loop*|ram*|zram*) continue ;; esac
+		[ -b /dev/$d ] || continue
+		blockdev --setro /dev/$d 2>>$LOG && n=$((n + 1))
+	done
+	echo $n
+}
+partname() { sed -n 's/^PARTNAME=//p' /sys/class/block/$1/uevent 2>/dev/null; }
+find_part() {
+	for u in /sys/class/block/*/uevent; do
+		[ "$(sed -n 's/^PARTNAME=//p' "$u")" = "$1" ] && { sed -n 's/^DEVNAME=//p' "$u"; return 0; }
+	done
+	return 1
+}
+
+# Map the rootfs area (place in $1: hinter-userdata or super) with "lisbon-lpdm $BEREICH --ro" READ-ONLY, look at the
+# file system read-only. Sets ROOTDEV, LABEL, FST, STAND. Return 1: no rootfs there (device removed again).
+bereich_ansehen() {
+	[ -c /dev/mapper/control ] || insmod /lib/lisbon-dm/dm-mod.ko 2>>$LOG
+	out=$(lisbon-lpdm $BEREICH --ro 2>&1) || { echo "$out" | while read -r l; do log "step=$1 $l"; done; log "step=$1 ABBRUCH abbilden"; return 1; }
+	ROOTDEV=$(echo "$out" | sed -n 's/^geraet \([^ ]*\) .*/\1/p')
+	BID=$(blkid /dev/$ROOTDEV 2>/dev/null)
+	LABEL=$(echo "$BID" | sed -n 's/.*LABEL="\([^"]*\)".*/\1/p')
+	FST=$(echo "$BID" | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p')
+	log "step=$1 abgebildet $(echo $out) fs=${FST:-?} label=${LABEL:-?}"
+	if [ "$FST" != ext4 ] || [ "$LABEL" != lisbon-root ] || ! mount -t ext4 -o ro,noload /dev/$ROOTDEV /mnt/root 2>>$LOG; then
+		log "step=$1 kein Rootfs im Bereich (ext4 mit Label lisbon-root fehlt; lisbon-super anlegen)"
+		lisbon-lpdm entfernen 2>>$LOG; ROOTDEV=""
+		return 1
+	fi
+	if [ ! -f /mnt/root/mobian/etc/lisbon-rootfs ]; then
+		log "step=$1 Dateisystem ohne /mobian (lisbon-super einspielen)"
+		umount /mnt/root; lisbon-lpdm entfernen 2>>$LOG; ROOTDEV=""
+		return 1
+	fi
+	STAND=$(mobian_stand)
+	return 0
+}
+
+# Rootfs in the area behind userdata (lisbon-lpdm hinter-userdata, docs/start.md). Return 1: no area (stock
+# table), the table differs or no rootfs there; go on with super.
+hinter_check() {
+	out=$(lisbon-lpdm hinter-userdata pruefen 2>&1); rc=$?
+	echo "$out" | while read -r l; do log "step=hinter $l"; done
+	if [ $rc = 4 ]; then
+		log "step=hinter kein Bereich hinter userdata"
+		return 1
+	fi
+	if [ $rc != 0 ]; then
+		log "step=hinter ABBRUCH Bereich hinter userdata nicht nutzbar (rc=$rc): nichts abgebildet"
+		tty "hinter userdata: Partitionstabelle weicht ab (rc=$rc), nichts abgebildet"
+		return 1
+	fi
+	BEREICH="hinter-userdata abbilden"
+	bereich_ansehen hinter || return 1
+	log "step=hinter ok root=$ROOTDEV ro=$(cat /sys/class/block/$ROOTDEV/ro) mobian=$STAND"
+	tty "Rootfs im Bereich hinter userdata ($ROOTDEV, nur lesend unter /mnt/root)"
+	return 0
+}
+
+# Rootfs in the area of the own slot in super (lisbon-lpdm, docs/start.md): check the metadata, map the extents of the
+# slot READ-ONLY as dm-linear, look at the file system read-only. Return 1: no rootfs there (metadata
+# differ, no space or no slot suffix: nothing mapped; otherwise removed again), go on with userdata.
+super_check() {
+	SUP=$(find_part super) || { log "step=super keine Partition super"; return 1; }
+	if [ -z "$SLOT" ]; then
+		log "step=super ABBRUCH keine Slot-Endung (androidboot.slot_suffix=_a|_b fehlt in der Cmdline): nichts abgebildet"
+		tty "super: Slot unbekannt (androidboot.slot_suffix fehlt), nichts abgebildet"
+		return 1
+	fi
+	out=$(lisbon-lpdm pruefen /dev/$SUP $SLOT 2>&1); rc=$?
+	echo "$out" | while read -r l; do log "step=super $l"; done
+	if [ $rc != 0 ]; then
+		log "step=super ABBRUCH Bereich von Slot $SLOT nicht nutzbar (rc=$rc, 4 = kein Platz): nichts abgebildet, nichts geschrieben"
+		tty "super: Bereich von Slot $SLOT nicht nutzbar (rc=$rc), nichts abgebildet"
+		return 1
+	fi
+	BEREICH="abbilden /dev/$SUP $SLOT"
+	bereich_ansehen super || return 1
+	log "step=super ok slot=$SLOT super=$SUP root=$ROOTDEV ro=$(cat /sys/class/block/$ROOTDEV/ro) super-ro=$(cat /sys/class/block/$SUP/ro) mobian=$STAND"
+	tty "Rootfs im Bereich von Slot $SLOT in super ($ROOTDEV, nur lesend unter /mnt/root)"
+	return 0
+}
+
+# Map the rootfs area (behind userdata or super) writable for the switch: create the device anew (lisbon-lpdm
+# checks the table), cross-check (all other block devices, also super, the LUN and the kernel partition of the
+# area, stay read-only), e2fsck -p, mount rw
+bereich_rw() {
+	lisbon-lpdm entfernen 2>>$LOG
+	out=$(lisbon-lpdm $BEREICH 2>&1) || { log "step=root ABBRUCH Rootfs-Bereich schreibbar abbilden: $(echo $out)"; return 1; }
+	ROOTDEV=$(echo "$out" | sed -n 's/^geraet \([^ ]*\) .*/\1/p')
+	rw=$(for b in /sys/class/block/*; do d=${b##*/}; case "$d" in loop*|ram*|zram*) continue ;; esac; [ "$(cat $b/ro)" = 0 ] && echo $d; done | tr '\n' ' ')
+	if [ "$rw" != "$ROOTDEV " ]; then
+		lisbon-lpdm entfernen 2>>$LOG
+		log "step=root ABBRUCH unerwartet schreibbar: $rw"; return 1
+	fi
+	log "step=root gegenprobe schreibbar nur $ROOTDEV ($(echo $out))"
+	if [ -x /bin/e2fsck ]; then
+		e2fsck -p /dev/$ROOTDEV >>$LOG 2>&1; rc=$?
+		log "step=root e2fsck -p rc=$rc"
+		[ $rc -lt 4 ] || { lisbon-lpdm entfernen 2>>$LOG; log "step=root ABBRUCH e2fsck rc=$rc (e2fsck -f von Hand im Debug-Image)"; return 1; }
+	fi
+	mount -t ext4 -o rw,noatime /dev/$ROOTDEV /mnt/root 2>>$LOG || { lisbon-lpdm entfernen 2>>$LOG; log "step=root ABBRUCH rw-Mount"; return 1; }
+}
+
+# Rootfs read-only again (after the rw mount, when there is no switch after all)
+root_ro() {
+	umount /mnt/root 2>>$LOG
+	if [ "$ORT" != userdata ]; then
+		lisbon-lpdm entfernen 2>>$LOG
+		out=$(lisbon-lpdm $BEREICH --ro 2>&1) && ROOTDEV=$(echo "$out" | sed -n 's/^geraet \([^ ]*\) .*/\1/p')
+	else
+		blockdev --setro /dev/$ROOTDEV; blockdev --setro /dev/$DISK
+	fi
+	mount -t ext4 -o ro,noload /dev/$ROOTDEV /mnt/root 2>>$LOG
+}
+
+# Stock data from vendor_boot_<s> of the own slot (read-only; the partition is --setro like all others) to
+# /run/lisbon-stock
+stock_laden() {
+	[ -n "$SLOT" ] || { log "step=stock keine Slot-Endung (androidboot.slot_suffix fehlt): keine Stock-Daten"; tty "Stock-Daten: keine (Slot unbekannt)"; return 1; }
+	VB=$(find_part vendor_boot_$SLOT) || { log "step=stock keine Partition vendor_boot_$SLOT"; return 1; }
+	out=$(lisbon-stock-laden /dev/$VB /run/lisbon-stock 2>&1); rc=$?
+	echo "$out" | while read -r l; do log "step=stock $l"; done
+	if [ $rc != 0 ]; then
+		log "step=stock keine Stock-Daten aus $VB (rc=$rc): weiter ohne (Firmware, Tunings, Laufzeiten fehlen)"
+		tty "Stock-Daten: keine (vendor_boot_$SLOT leer oder ungueltig)"
+		return 1
+	fi
+	mount -o bind /run/lisbon-stock /run/lisbon-stock && mount -o remount,bind,ro,nosuid,nodev /run/lisbon-stock \
+		|| log "step=stock WARNUNG /run/lisbon-stock nicht schreibgeschuetzt eingehaengt"
+	log "step=stock ok $VB ro=$(cat /sys/class/block/$VB/ro) -> /run/lisbon-stock"
+	tty "Stock-Daten: $(echo "$out" | sed -n 's/^stock=//p')"
+}
+
+# The touch driver is built in and requests its firmware at probe, that is before UFS and with it
+# /run/lisbon-stock are there; the probe then fails (-ENOENT). After unpacking, bind the device once more.
+# Equivalent to a module that loads only after unpacking; the driver itself stays unchanged.
+touch_binden() {
+	[ -n "$TSN" ] && [ -d /run/lisbon-stock/firmware/ilitek ] || return 0
+	n=$(readlink -f "$TSN")
+	for d in /sys/bus/spi/devices/*; do
+		[ "$(readlink -f $d/of_node 2>/dev/null)" = "$n" ] || continue
+		if [ -e $d/driver ]; then log "step=touch gebunden (${d##*/})"; return 0; fi
+		echo "${d##*/}" > /sys/bus/spi/drivers/ilitek-tddi-spi/bind 2>>$LOG
+		if [ -e $d/driver ]; then log "step=touch neu gebunden nach dem Auspacken (${d##*/})"
+		else log "step=touch FEHLER Binden von ${d##*/} gescheitert (dmesg | grep ilitek)"; fi
+		return 0
+	done
+	log "step=touch kein SPI-Geraet zum DT-Knoten"
+}
+
+ufs_check() {
+	i=0   # the UFS scan runs asynchronously: wait up to 30 s for the partition userdata (or super)
+	while [ $i -lt 60 ]; do
+		ls /sys/class/block 2>/dev/null | grep -q '^sd' && { find_part userdata || find_part super; } >/dev/null && break
+		usleep 500000; i=$((i + 1))
+	done
+	nro=$(setro_all)
+	DISKS=""; NPART=0
+	for b in /sys/class/block/sd*; do
+		[ -e "$b" ] || continue
+		d=${b##*/}
+		if [ -e $b/partition ]; then NPART=$((NPART + 1)); else DISKS="$DISKS$d($(($(cat $b/size) / 2048))MiB),"; fi
+	done
+	{
+		echo "# Name Geraet MiB ro"
+		for b in /sys/class/block/sd*; do
+			[ -e $b/partition ] || continue
+			d=${b##*/}; echo "$(partname $d) $d $(($(cat $b/size) / 2048)) $(cat $b/ro)"
+		done
+	} > /tmp/ufs-parts.txt
+	log "step=ufs-disks luns=${DISKS%,} partitionen=$NPART setro=$nro ufshci=$(ls /sys/bus/platform/drivers/ufshcd-mtk 2>/dev/null | grep -c 11270000)"
+	[ -n "$DISKS" ] || { log "step=ufs FEHLER keine UFS-LUN (dmesg | grep -i ufs)"; tty "UFS: keine LUN"; return 1; }
+	stock_laden && touch_binden
+	# cross-check: everything read-only?
+	rw=$(for b in /sys/class/block/sd*; do [ "$(cat $b/ro)" = 0 ] && echo ${b##*/}; done | tr '\n' ' ')
+	[ -z "$rw" ] || log "step=ufs WARNUNG nicht schreibgeschuetzt: $rw"
+	# 0. area behind userdata, 1. area of the own slot in super; userdata is not looked at then
+	ORT=""; ROOTDEV=""; STAND=-; BEREICH=""
+	if hinter_check; then
+		ORT=hinter-userdata
+		return 0
+	fi
+	if super_check; then
+		ORT=super
+		return 0
+	fi
+	# 2. userdata: only ext4 with the label lisbon-root is mounted (never an Android userdata)
+	UD=$(find_part userdata) || { log "step=ufs FEHLER keine Partition userdata"; tty "UFS: userdata fehlt"; return 1; }
+	UDMIB=$(($(cat /sys/class/block/$UD/size) / 2048))
+	BID=$(blkid /dev/$UD 2>/dev/null)
+	LABEL=$(echo "$BID" | sed -n 's/.*LABEL="\([^"]*\)".*/\1/p')
+	FST=$(echo "$BID" | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p')
+	if [ "$FST" != ext4 ] || [ "$LABEL" != lisbon-root ]; then
+		log "step=ufs userdata ($UD fs=${FST:-?} label=${LABEL:-?}) ist kein lisbon-root: nicht eingehaengt"
+	elif mount -t ext4 -o ro,noload /dev/$UD /mnt/root 2>>$LOG; then
+		STAND=$(mobian_stand)
+		ORT=userdata; ROOTDEV=$UD
+	else
+		log "step=ufs FEHLER userdata ($FST) nicht ro einzuhaengen"
+	fi
+	log "step=ufs ok luns=${DISKS%,} parts=$NPART userdata=$UD ${UDMIB}MiB ro=$(cat /sys/class/block/$UD/ro) label=${LABEL:-?} fs=${FST:-?} mobian=$STAND"
+	tty "UFS    $NPART Partitionen, userdata=$UD ${UDMIB} MiB, Label ${LABEL:-?}"
+	tty "Mobian $STAND (nur lesend unter /mnt/root)"
+	[ "$ORT" = userdata ]
+}
+
+# Mobian in the rootfs (mounted below /mnt/root): marker and systemd present; version from the marker
+mobian_da() { [ -f /mnt/root/mobian/etc/lisbon-rootfs ] && { [ -e /mnt/root/mobian/usr/lib/systemd/systemd ] || [ -L /mnt/root/mobian/sbin/init ]; }; }
+mobian_stand() { sed -n 's/^stand=//p' /mnt/root/mobian/etc/lisbon-rootfs 2>/dev/null | grep . || echo -; }
+
+# Kernel fallback (tuxling-kernel-select, docs/start.md). A newly chosen kernel is on probation: the symlink current in
+# /boot/tuxling points to its image, /var/lib/tuxling/kernel/pending names it and the tries it began with;
+# from successful_boot=0 on lk takes one try off per start (this one too). If it starts for the fourth time without the
+# success report of markboot (3 failed starts), the initramfs writes the image of good to boot_<s>, notes the kernel as
+# failed (failed: release and checksum of the image), stores the reason for the message in rollback, sets
+# the tries anew and restarts. The rootfs is mounted rw below /mnt/root. Returns when there is nothing to do
+# or the write fails (then the kernel goes on starting as before).
+KFEHL=3
+kernel_rueckfall() {
+	M=/mnt/root/mobian; KB=$M/boot/tuxling; KS=$M/var/lib/tuxling/kernel
+	[ -n "$SLOT" ] && [ -f $KS/pending ] && [ -L $KB/current ] && [ -L $KB/good ] || return 0
+	krel=$(uname -r)
+	set -- $(cat $KS/pending); pk=${1:-}; anf=${2:-0}
+	cur=$(readlink $KB/current); gut=$(readlink $KB/good)
+	[ "$pk" = "$krel" ] && [ "$cur" = "boot-$krel.img" ] && [ "$gut" != "$cur" ] && [ -f "$KB/$gut" ] || return 0
+	w=$(LISBON_BOOTCTL_SICHERUNG=$M/var/lib/lisbon lisbon-bootctl get $SLOT 2>>$LOG) \
+		|| { log "step=kernel Zaehler in misc nicht lesbar, kein Rueckfall"; return 0; }
+	set -- $w; ver=$2; erf=$3
+	[ "$erf" = 0 ] || return 0
+	fehl=$((anf - ver - 1))
+	log "step=kernel probe $krel: start $((fehl + 1)), versuche $ver von $anf"
+	[ $fehl -ge $KFEHL ] || return 0
+	gk=${gut#boot-}; gk=${gk%.img}
+	log "step=kernel RUECKFALL $krel nach $fehl Fehlstarts -> $gk"
+	tty "Kernel $krel: $fehl Fehlstarts, zurueck auf $gk ..."
+	P=$(find_part boot_$SLOT) || { log "step=kernel ABBRUCH keine Partition boot_$SLOT"; return 0; }
+	DSK=$(basename "$(readlink -f /sys/class/block/$P/..)")
+	sz=$(stat -c %s "$KB/$gut"); s=$(sha256sum "$KB/$gut" | cut -d' ' -f1)
+	[ "$sz" -le $(($(cat /sys/class/block/$P/size) * 512)) ] || { log "step=kernel ABBRUCH $gut groesser als boot_$SLOT"; return 0; }
+	rd=$(blockdev --getro /dev/$DSK); rp=$(blockdev --getro /dev/$P)
+	n=0
+	while :; do
+		blockdev --setrw /dev/$DSK; blockdev --setrw /dev/$P
+		dd if="$KB/$gut" of=/dev/$P bs=1M conv=fsync 2>>$LOG; rc=$?
+		[ "$rp" = 0 ] || blockdev --setro /dev/$P
+		[ "$rd" = 0 ] || blockdev --setro /dev/$DSK
+		t=$(head -c $sz /dev/$P | sha256sum | cut -d' ' -f1)
+		[ $rc = 0 ] && [ "$t" = "$s" ] && break
+		n=$((n + 1))
+		[ $n -lt 3 ] || { log "step=kernel FEHLER boot_$SLOT nicht geschrieben (rc=$rc, zurueckgelesen $t)"; tty "Kernel-Rueckfall: Schreiben gescheitert"; return 0; }
+	done
+	mkdir -p $KS
+	echo "$krel $(sha256sum "$KB/$cur" | cut -d' ' -f1)" >> $KS/failed
+	printf 'failed=%s\ngood=%s\nfailures=%s\n' "$krel" "$gk" "$fehl" > $KS/rollback
+	ln -sfn "$gut" $KB/current
+	rm -f $KS/pending $KS/rollback.notified $M/var/lib/lisbon/boot-attempts
+	LISBON_BOOTCTL_SICHERUNG=$M/var/lib/lisbon lisbon-bootctl set-tries $SLOT $anf --yes >>$LOG 2>&1 \
+		|| log "step=kernel Zaehler in misc nicht neu gesetzt"
+	log "step=kernel boot_$SLOT = $gut ($s), neu starten"
+	mkdir -p $M/var/log; cp $LOG $M/var/log/lisbon-initramfs.log 2>/dev/null
+	sync; umount /mnt/root 2>>$LOG; sync
+	reboot -f
+	sleep 10
+	return 0
+}
+
+# Mobian: the rootfs is mounted rw below /mnt/root already (only the rootfs writable, checked in switch_to_root).
+# The folder /mobian becomes the root (bind mount), systemd takes over. Returns only when the start counter is
+# reached (return 0: this start stays in the initramfs shell) or the switch fails (return 1).
+switch_to_mobian() {
+	kernel_rueckfall
+	M=/mnt/root/mobian
+	ATT=$M/var/lib/lisbon/boot-attempts
+	n=$(cat $ATT 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0 ;; esac
+	if [ "$n" -ge 3 ]; then
+		rm -f $ATT
+		echo "$(date) $n Starts in Folge ohne Erfolgsmeldung, dieser Start: initramfs-Shell" > $M/var/lib/lisbon/rueckfall
+		sync
+		log "step=root mobian: $n Starts in Folge ohne lisbon-bootok -> dieser Start initramfs-Shell (Zaehler zurueckgesetzt)"
+		tty "Mobian: $n Starts ohne Erfolgsmeldung, dieser Start: initramfs-Shell"
+		return 0
+	fi
+	mkdir -p ${ATT%/*} $M/var/log
+	echo $((n + 1)) > $ATT
+	log "step=root mobian startversuch $((n + 1)) von hoechstens 3"
+	for p in $TOUCHPID $CHGPID $FBPID; do wait $p 2>/dev/null; done
+	mkdir -p /mnt/mobian
+	mount -o bind $M /mnt/mobian || { log "step=root FEHLER bind-mount /mobian"; return 1; }
+	log "step=root wechsel nach Mobian ($ROOTDEV:/mobian rw, ort=$ORT, uebrige Blockgeraete ro)"
+	cp $LOG /mnt/mobian/var/log/lisbon-initramfs.log 2>/dev/null
+	sync
+	umount /mnt/root 2>>$LOG || log "step=root umount der Rootfs-Wurzel fehlgeschlagen (bleibt verdeckt eingehaengt)"
+	tty "Wechsel ins Mobian-Rootfs ..."
+	kill $SHELL_LOOP 2>/dev/null
+	killall telnetd udhcpd 2>/dev/null
+	fuser -k /dev/ttyGS0 >/dev/null 2>&1
+	# a watchdog daemon of the initramfs would keep /dev/watchdog busy; under Mobian systemd feeds it
+	killall watchdog 2>/dev/null
+	for m in dev proc sys run; do
+		mkdir -p /mnt/mobian/$m
+		mount -o move /$m /mnt/mobian/$m || echo "mount -o move /$m fehlgeschlagen" > /dev/kmsg
+	done
+	umount /tmp 2>/dev/null
+	exec switch_root /mnt/mobian /sbin/init
+	mount -t proc proc /proc 2>/dev/null; mount -t sysfs sysfs /sys 2>/dev/null
+	mount -t devtmpfs devtmpfs /dev 2>/dev/null; mount -t tmpfs tmpfs /tmp 2>/dev/null
+	log "step=root FEHLER switch_root nach Mobian"
+	mount -t ext4 -o rw,noatime /dev/$ROOTDEV /mnt/root 2>>$LOG
+	return 1
+}
+
+# W: mount only the rootfs (label lisbon-root, /mobian with marker and systemd) rw and switch to Mobian.
+# Area behind userdata or super area: the dm device on the area becomes writable (bereich_rw), nothing else.
+# userdata: the LUN and userdata become writable, all other partitions keep their ro flag.
+switch_to_root() {
+	[ "$LABEL" = lisbon-root ] || { log "step=root ABBRUCH Label '$LABEL' ist nicht lisbon-root"; return 1; }
+	mobian_da || { log "step=root ABBRUCH /mobian fehlt oder ist unvollstaendig (Marker etc/lisbon-rootfs, systemd)"; return 1; }
+	if [ "$ORT" != userdata ]; then
+		umount /mnt/root || { log "step=root ABBRUCH umount"; return 1; }
+		bereich_rw || return 1
+	else
+		DISK=$(basename "$(readlink -f /sys/class/block/$UD/..)")
+		[ -b /dev/$DISK ] || { log "step=root ABBRUCH LUN zu $UD unbekannt"; return 1; }
+		umount /mnt/root || { log "step=root ABBRUCH umount"; return 1; }
+		# Write release: exactly the LUN (otherwise get_disk_ro locks all partitions) and userdata.
+		# All other partitions keep their own ro flag.
+		blockdev --setrw /dev/$DISK && blockdev --setrw /dev/$UD || { log "step=root ABBRUCH setrw"; return 1; }
+		rw=$(for b in /sys/class/block/sd*; do [ -e $b/partition ] && [ "$(cat $b/ro)" = 0 ] && echo ${b##*/}; done | tr '\n' ' ')
+		[ "$rw" = "$UD " ] || { blockdev --setro /dev/$DISK; blockdev --setro /dev/$UD; log "step=root ABBRUCH unerwartet schreibbar: $rw"; return 1; }
+		if ! mount -t ext4 -o rw,noatime /dev/$UD /mnt/root 2>>$LOG; then
+			blockdev --setro /dev/$UD; blockdev --setro /dev/$DISK; log "step=root ABBRUCH rw-Mount"; return 1
+		fi
+	fi
+	switch_to_mobian || return 1
+	# start counter of Mobian reached: this start stays in the initramfs shell
+	root_ro
+	log "step=root Rueckfall nach 3 Mobian-Fehlstarts (naechster Start versucht Mobian wieder)"
+	tty "3 Mobian-Starts ohne Erfolgsmeldung: initramfs-Shell (naechster Start: wieder Mobian)"
+	return 1
+}
+
+# ------------------------------------------------------------------------------------------------
+# Charger mode (androidboot.mode=charger from lk): see the head. Returns = go on starting normally.
+# Read-only except for the charger alarm in charge_watch; /mnt/root is still mounted ro here.
+# ------------------------------------------------------------------------------------------------
+charger_screen() {   # charger_screen <line of lisbon-power -l> <hint> [<info line>]
+	cap=$(echo "$1" | sed -n 's/.* cap=\([^ ]*\).*/\1/p')
+	mv=$(echo "$1" | sed -n 's/.*bat_mV=\([^ ]*\).*/\1/p')
+	tc=$(echo "$1" | sed -n 's/.*temp_mC=\(-\{0,1\}[0-9]*\).*/\1/p')
+	st=$(echo "$1" | sed -n 's/.* status=\([^ ]*\).*/\1/p')
+	case "$st" in Charging) st="laedt" ;; Full) st="voll" ;; Not*) st="pausiert" ;; Discharging) st="kein Ladestrom" ;; esac
+	[ -n "$tc" ] && [ "$tc" != "-" ] && tc="$((tc / 1000)),$(( (tc < 0 ? -tc : tc) % 1000 / 100)) C" || tc="? C"
+	{
+		printf '\033[2J\033[H\033[?25l\n\n'
+		echo "   LADEMODUS"
+		echo
+		echo "   Akku    ${cap:-?} %   (aus der Spannung geschaetzt)"
+		echo "           ${mv:-?} mV   $tc"
+		echo "   Status  ${st:-?}"
+		[ -n "$3" ] && echo "           $3"
+		echo
+		echo "   Weiter ins System:"
+		echo "     Finger 3 s auf das Display legen"
+		echo "     (Ein/Aus 2 s, falls Tastentreiber aktiv)"
+		echo "     oder ueber USB: lisbon-weiter"
+		echo
+		echo "   $2"
+	} > /dev/tty0 2>/dev/null
+}
+
+# Input current by source (BC1.2, usb_type of the charger driver): wall charger/charging port 1200 mA, else 700 mA
+# (DT default). Same rule as /usr/libexec/lisbon/charge-watch in the rootfs; off with lisbon.noaicrauto.
+aicr_auto() {
+	[ -n "$C" ] && ! has lisbon.noaicrauto || return 0
+	t=$(sed -n 's/.*\[\(.*\)\].*/\1/p' $C/usb_type 2>/dev/null)
+	case "$t" in DCP|CDP) want=1200000 ;; *) want=700000 ;; esac
+	[ "$(cat $C/online 2>/dev/null)" = 1 ] || want=700000
+	have=$(cat $C/input_current_limit 2>/dev/null)
+	if [ -n "$have" ] && [ "$have" != "$want" ]; then
+		echo $want > $C/input_current_limit 2>/dev/null && log "step=charger eingangsstrom $have -> $want uA (quelle ${t:-?})"
+	fi
+}
+
+# Brightness in charger mode (backlight AW99703; without driver/DT node nothing happens). Never 0:
+# the standby of the AW99703 is untested.
+chg_bl_init() {
+	BL=""; BLCUR=""; BL0=""
+	BL_START=200; BL_DIM=20; BL_TOUCH=400; BL_SECS=20
+	for b in /sys/class/backlight/*; do [ -w "$b/brightness" ] && BL=$b && break; done
+	[ -n "$BL" ] || { log "step=charger kein backlight-geraet, helligkeit bleibt"; return 0; }
+	BL0=$(cat $BL/brightness 2>/dev/null)
+	set -- $(val lisbon.chg_bl | tr ',' ' ')
+	if [ $# = 4 ]; then
+		ok=1
+		for x in "$@"; do case "$x" in ''|*[!0-9]*) ok=0 ;; *) [ "$x" -ge 1 ] && [ "$x" -le 2047 ] || ok=0 ;; esac; done
+		[ $ok = 1 ] && { BL_START=$1; BL_DIM=$2; BL_TOUCH=$3; BL_SECS=$4; } || log "step=charger lisbon.chg_bl ungueltig, Standardwerte"
+	fi
+	log "step=charger helligkeit vorher=$BL0 start=$BL_START dunkel=$BL_DIM beruehrt=$BL_TOUCH nach=${BL_SECS}s"
+	chg_bl_set $BL_START
+}
+chg_bl_set() {
+	[ -n "$BL" ] && [ "$1" != "$BLCUR" ] || return 0
+	echo "$1" > $BL/brightness 2>/dev/null && BLCUR=$1 && log "step=charger helligkeit $1"
+}
+# CPUs 2-7 offline in charger mode (PSCI CPU_OFF). Remembers which ones it switched off itself.
+chg_cpus_off() {
+	CPUOFF=""
+	if [ "$(val lisbon.chg_cpus)" = all ]; then log "step=charger cpus bleiben an (lisbon.chg_cpus=all)"; return 0; fi
+	for c in 2 3 4 5 6 7; do
+		f=/sys/devices/system/cpu/cpu$c/online
+		[ "$(cat $f 2>/dev/null)" = 1 ] || continue
+		if echo 0 > $f 2>/dev/null; then CPUOFF="$CPUOFF $c"; else log "step=charger cpu$c offline gescheitert"; fi
+	done
+	log "step=charger cpus offline:${CPUOFF:- keine} online=$(cat /sys/devices/system/cpu/online)"
+}
+chg_sip_ok() { case "$(cat /sys/module/mtk_cpu_sip/parameters/power_down_core 2>/dev/null)" in 1|Y) return 0 ;; esac; return 1; }
+chg_cpus_on() {   # only with SiP POWER_DOWN_CORE (otherwise CPU_ON hangs); return 1 = the cores stay off
+	[ -n "$CPUOFF" ] || return 0
+	if ! chg_sip_ok; then
+		log "step=charger cpus bleiben offline:$CPUOFF (mtk_cpu_sip.power_down_core aus, CPU_ON wuerde haengen)"
+		return 1
+	fi
+	for c in $CPUOFF; do
+		echo 1 > /sys/devices/system/cpu/cpu$c/online 2>/dev/null || log "step=charger cpu$c online gescheitert"
+	done
+	log "step=charger cpus wieder online=$(cat /sys/devices/system/cpu/online)"
+	CPUOFF=""
+	return 0
+}
+# PSCI idle cpu-off for the time of the charger mode (the kernel registers it switched off)
+chg_idle() {   # chg_idle 0|1 (0 = on, 1 = off; value for .../stateN/disable)
+	[ "$(val lisbon.chg_cpuidle)" = 0 ] && return 0
+	n=0
+	for st in /sys/devices/system/cpu/cpu[0-9]*/cpuidle/state[1-9]; do
+		[ -w $st/disable ] && echo $1 > $st/disable 2>/dev/null && n=$((n + 1))
+	done
+	[ $n -gt 0 ] && log "step=charger cpuidle $([ $1 = 0 ] && echo an || echo aus) ($n Zustaende)"
+}
+
+chg_bat_psy() { for b in /sys/class/power_supply/*; do [ "$(cat $b/type 2>/dev/null)" = Battery ] && { echo ${b##*/}; return; }; done; echo -; }
+
+charger_mode() {
+	CT=""
+	if [ "$(val androidboot.mode)" != charger ]; then
+		CT=$(val lisbon.charger_test) || return 0
+		if grep -qs LISBON-CHG-TEST-NEUSTART /sys/fs/pstore/pmsg-ramoops-*; then
+			log "step=charger TEST uebersprungen (Vorstart endete mit Lademodus-Neustart, pstore-Marker)"
+			return 0
+		fi
+		case "$CT" in ''|*[!0-9]*) CT=180 ;; esac
+		[ "$CT" -lt 30 ] && CT=30
+		[ "$CT" -gt 900 ] && CT=900
+	fi
+	if has lisbon.nocharger; then log "step=charger aus (lisbon.nocharger)"; return 0; fi
+	# settings from Mobian (/etc/lisbon in the system = /mobian/etc/lisbon in the rootfs)
+	CE=/mnt/root/mobian/etc/lisbon
+	if [ -n "$CT" ]; then
+		[ -e $CE/no-charger-mode ] && log "step=charger TEST: /etc/lisbon/no-charger-mode wird im Test ignoriert"
+	elif [ -e $CE/no-charger-mode ]; then log "step=charger aus (/etc/lisbon/no-charger-mode)"; return 0; fi
+	[ -n "$CHN" ] || log "step=charger kein Laderknoten im DTB gefunden, suche trotzdem power_supply mt6360-chg"
+	UNPLUG=$(val lisbon.charger_unplug) || UNPLUG=$(head -n1 $CE/charger-unplug 2>/dev/null)
+	case "$UNPLUG" in poweroff|boot|stay) ;; *) UNPLUG=boot ;; esac
+	[ -n "$CT" ] && UNPLUG=boot
+	if [ -n "$CT" ]; then
+		log "step=charger TEST start (lisbon.charger_test, weiter spaetestens nach ${CT}s, ladegeraet ab -> boot, mode=$(val androidboot.mode || echo -))"
+	else
+		log "step=charger start (bootreason=$(val androidboot.bootreason || echo -), ladegeraet ab -> $UNPLUG)"
+	fi
+	for p in $TOUCHPID $CHGPID; do wait $p 2>/dev/null; done
+	# wait for the charger driver: mt6360-chg binds asynchronously (I2C, IIO, thermal zone; probe deferral),
+	# time limit lisbon.chg_wait=<s> (default 20 s with DT node, 10 s without; 1..120)
+	CW=$(val lisbon.chg_wait); case "$CW" in ''|*[!0-9]*) CW="" ;; esac
+	[ -n "$CW" ] || { [ -n "$CHN" ] && CW=20 || CW=10; }
+	[ "$CW" -lt 1 ] && CW=1; [ "$CW" -gt 120 ] && CW=120
+	C=""; i=0
+	while :; do
+		for p in /sys/class/power_supply/mt6360-chg*; do [ -e "$p" ] && C=$p; done
+		[ -n "$C" ] && break
+		[ $i -ge $((CW * 2)) ] && break
+		usleep 500000; i=$((i + 1))
+	done
+	if [ -z "$C" ]; then
+		if [ -z "$CHN" ]; then
+			log "step=charger kein Lader (DTB und power_supply) nach ${CW}s -> normaler Start"
+			return 0
+		fi
+		log "step=charger kein Ladertreiber (mt6360-chg) nach ${CW}s -> in 30 s normaler Start"
+		tty "Lademodus: kein Ladertreiber, normaler Start in 30 s"
+		sleep 30
+		return 0
+	fi
+	log "step=charger ladertreiber ${C##*/} nach $((i / 2)),$((i % 2 * 5))s, akku=$(chg_bat_psy) touch=$(grep -l ILITEK /sys/class/input/input*/name 2>/dev/null | wc -l)"
+	charge_watch & CWPID=$!
+	rm -f /tmp/charger-continue /tmp/charger-touch
+	( r=$(lisbon-hold -k 2 -f 3) && echo "$r" > /tmp/charger-continue ) & HOLDPID=$!
+	# every short touch (or the power key) -> bright; second reader on the same evdev devices (no grab)
+	( while true; do lisbon-hold -k 0.05 -f 0.05 >/dev/null && touch /tmp/charger-touch; sleep 1; done ) & TOUCHLOOP=$!
+	chg_bl_init
+	chg_cpus_off
+	chg_idle 0
+	off=0; pc=0; n=0; why=""; el=0; bright_until=$BL_SECS
+	while true; do
+		[ -f /tmp/charger-continue ] && { why=$(cat /tmp/charger-continue); break; }
+		if [ -n "$CT" ] && [ $el -ge "$CT" ]; then why=test-zeitlimit; break; fi
+		if [ -f /tmp/charger-touch ]; then
+			rm -f /tmp/charger-touch
+			bright_until=$((el + BL_SECS)); chg_bl_set $BL_TOUCH
+		elif [ $el -ge $bright_until ]; then
+			chg_bl_set $BL_DIM
+		fi
+		aicr_auto
+		L=$(lisbon-power -l 2>/dev/null)
+		if [ "$(cat $C/online 2>/dev/null)" = 0 ]; then off=$((off + 2)); else off=0; fi
+		if [ $off -ge 10 ]; then
+			log "step=charger ladegeraet seit 10 s ab -> $UNPLUG"
+			case $UNPLUG in
+				boot) why=ladegeraet-ab; break ;;
+				poweroff) charger_poweroff; why=poweroff-gescheitert; break ;;
+				stay) off=0 ;;
+			esac
+		fi
+		# PC on USB (the host configured the gadget): into the full system after 120 s
+		if grep -q configured /sys/class/udc/*/state 2>/dev/null; then pc=$((pc + 2)); else pc=0; fi
+		if [ -z "$CT" ] && [ $pc -ge 120 ] && [ "$(val lisbon.charger_pc)" != stay ]; then why=pc-usb; break; fi
+		HINT="Ladegeraet ab: $UNPLUG"
+		[ -z "$CT" ] && [ $pc -gt 0 ] && HINT="PC erkannt: weiter ins System in $((120 - pc)) s"
+		[ -n "$CT" ] && HINT="TEST: weiter ins System in $((CT - el)) s"
+		[ $((n % 5)) = 0 ] && charger_screen "$L" "$HINT" "Licht ${BLCUR:--}  CPUs $(cat /sys/devices/system/cpu/online)"
+		if [ $((n % 15)) = 0 ]; then
+			log "step=charger $L"
+			log "step=charger strom $(lisbon-strom -n 3 -i 0 -q 2>&1) cpus=$(cat /sys/devices/system/cpu/online) licht=${BLCUR:--}"
+		fi
+		sleep 2; n=$((n + 1)); el=$((el + 2))
+	done
+	kill $HOLDPID $CWPID $TOUCHLOOP 2>/dev/null
+	killall lisbon-hold 2>/dev/null
+	chg_idle 1
+	if [ -n "$BL" ] && [ -n "$BL0" ] && [ "$BL0" -ge 1 ] 2>/dev/null; then chg_bl_set $BL0; fi
+	EXIT=$(val lisbon.chg_exit)
+	case "$EXIT" in keep|reboot) ;; *) chg_cpus_on || EXIT=reboot ;; esac
+	if [ -n "$CPUOFF" ] && [ "$EXIT" = reboot ]; then
+		log "step=charger ende ($why) -> Neustart in den Normalstart (cpus offline:$CPUOFF)"
+		[ -n "$CT" ] && log "LISBON-CHG-TEST-NEUSTART"
+		tty "Lademodus beendet ($why): Neustart ..."
+		umount /mnt/root 2>/dev/null
+		sync
+		sleep 1
+		reboot -f
+		sleep 10
+		log "step=charger reboot kam zurueck -> weiter mit den verbliebenen Kernen"
+		mount -t ext4 -o ro,noload /dev/$ROOTDEV /mnt/root 2>>$LOG
+	fi
+	log "step=charger ende ($why) -> normaler Start"
+	printf '\033[2J\033[H\033[?25h' > /dev/tty0 2>/dev/null
+	tty "Lademodus beendet ($why), Start ins System ..."
+	return 0
+}
+
+# Switching off in charger mode (only with lisbon.charger_unplug=poweroff or /etc/lisbon/charger-unplug):
+# NOT tried on the device. poweroff goes through PSCI SYSTEM_OFF; whether the MTK firmware carries it out
+# is not shown. If it fails in the kernel (after the devices are shut down, watchdog stopped), the
+# phone can stay stuck until it is restarted by hand (10 s power key). Therefore the default is
+# "boot". If poweroff returns at once (e.g. refused), the initramfs goes on starting normally.
+charger_poweroff() {
+	log "step=charger poweroff"
+	tty "Ladegeraet ab: Ausschalten ..."
+	umount /mnt/root 2>/dev/null
+	sync
+	poweroff -f
+	sleep 5
+	log "step=charger poweroff kam zurueck -> normaler Start"
+	mount -t ext4 -o ro,noload /dev/$ROOTDEV /mnt/root 2>>$LOG
+}
+
+case $VARIANT in
+	U)
+		( ufs_check; log "step=ufs-ende rc=$?" ) &
+		;;
+	W|M)
+		if [ $DEBUG = 1 ]; then
+			log "step=root lisbon.debug: kein Wechsel, Rootfs nur lesend unter /mnt/root (Einrichtung: lisbon-super)"
+			ufs_check
+			for p in $TOUCHPID $CHGPID; do wait $p 2>/dev/null; done
+			tty "lisbon.debug: initramfs-Shell (USB-ACM ttyGS0, telnet $IP4)"
+		else
+			if ufs_check; then
+				charger_mode
+				switch_to_root
+			fi
+			log "step=root Rueckfall: bleibe im initramfs (Shell auf ttyGS0)"
+			tty "Rueckfall: initramfs-Shell (USB-ACM ttyGS0, telnet $IP4)"
+			if ! kill -0 $SHELL_LOOP 2>/dev/null; then   # the services were stopped before switch_root already
+				( while true; do [ -c /dev/ttyGS0 ] && setsid sh -c 'exec sh -l </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 1; done ) &
+				[ -f /etc/udhcpd.conf ] && udhcpd /etc/udhcpd.conf 2>>$LOG
+				command -v telnetd >/dev/null && telnetd -l /bin/sh -p 23 2>>$LOG
+			fi
+		fi
+		# in the initramfs the charge guard stays active as in the test images
+		[ -n "$CHN" ] && charge_watch &
+		;;
+esac
+
+# pstore test (variant R)
+RB=$(val lisbon.reboot)
+if [ -n "$RB" ]; then
+	if [ "$PS" -gt 0 ]; then
+		log "step=reboot entfaellt: pstore vom Vorstart vorhanden ($PS Dateien) -> Test bestanden"
+		tty "PSTORE-TEST: $PS Datei(en) vom Vorstart gefunden"
+	else
+		log "step=reboot in ${RB}s geplant (kein pstore vom Vorstart)"
+		( sleep "$RB"; log "step=reboot jetzt"; sync; reboot -f ) &
+	fi
+fi
+
+n=0
+while true; do
+	sleep 10; n=$((n + 10))
+	log "alive t=${n}s"
+done

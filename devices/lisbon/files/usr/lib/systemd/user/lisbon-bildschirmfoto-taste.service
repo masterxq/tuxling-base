@@ -1,0 +1,14 @@
+[Unit]
+Description=lisbon: vierte Taste 2 s halten = Bildschirmfoto
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionPathExists=/dev/input/by-path/platform-gpio-keys-event
+
+[Service]
+# 583 = KEY_ASSISTANT (fourth key, gpio-keys). Reading needs the group input.
+ExecStart=/usr/lib/lisbon/taste-halten /dev/input/by-path/platform-gpio-keys-event 583 2 /usr/lib/lisbon/bildschirmfoto
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

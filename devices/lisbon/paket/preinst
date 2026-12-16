@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+# PAM service of the screen locker for the fingerprint: ours (/usr/share/tuxling/etc/pam.d/kde-fingerprint, link from
+# /etc) replaces the configuration file of libkscreenlocker6, whose version is kept as kde-fingerprint.debian.
+P=/etc/pam.d/kde-fingerprint
+case "$1" in
+install|upgrade)
+	case "$(dpkg-divert --listpackage $P)" in
+	tuxling-lisbon) ;;
+	*) dpkg-divert --package tuxling-lisbon --rename --divert $P.debian --add $P >/dev/null ;;
+	esac
+	;;
+esac
+exit 0

@@ -1,0 +1,15 @@
+# Delivery state "radios off" except WLAN: a radio switch (rfkill) other than that of the WLAN, for which
+# systemd-rfkill has not stored a state yet, is blocked when it first appears. systemd-rfkill stores the change; from then on
+# only the stored setting of the user holds (from the user interface or with "rfkill").
+SUBSYSTEM!="rfkill", GOTO="lisbon_funk_ende"
+ACTION!="add", GOTO="lisbon_funk_ende"
+ATTR{type}=="wlan", GOTO="lisbon_funk_ende"
+IMPORT{builtin}="path_id"
+ENV{ID_PATH}=="?*", TEST=="/var/lib/systemd/rfkill/$env{ID_PATH}:$attr{type}", GOTO="lisbon_funk_ende"
+ENV{ID_PATH}=="", TEST=="/var/lib/systemd/rfkill/$attr{type}", GOTO="lisbon_funk_ende"
+ATTR{soft}="1"
+LABEL="lisbon_funk_ende"
+
+# A packet over WLAN (WoWLAN) wakes as a network source: PowerDevil leaves the display off and the phone sleeps
+# again soon (powerdevil of pocket-debs, counter power/wakeup_count of the WLAN device).
+SUBSYSTEM=="platform", ENV{OF_COMPATIBLE_0}=="mediatek,mt6785-wifi", ENV{POWERDEVIL_WAKEUP_TYPE}="network"

@@ -1,0 +1,11 @@
+BESCHREIBUNG="WLAN (gen4m), an/aus ueber NetworkManager und rfkill"
+# gen4m loads through its device alias; the radio is on while wlan0 is up (runtime PM in the driver).
+# NetworkManager starts wpa_supplicant on demand over D-Bus.
+MODULE="wlan_drv_gen4m_6785"
+LADEN=""
+UNITS="lisbon-firmware.service"
+SPERRE="wpa_supplicant.service"
+BRAUCHT="netz"
+WACHE=0
+STAND=bereit
+FUNK=1

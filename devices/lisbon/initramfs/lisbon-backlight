@@ -1,0 +1,44 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lisbon-backlight - display brightness under mainline (backlight AW99703, /sys/class/backlight).
+#
+#   lisbon-backlight                 show the current value (set/actual/maximum)
+#   lisbon-backlight <1-2047>        set the raw value (lk starts with 1023)
+#   lisbon-backlight <1-100>%        percent of the maximum (rounded, at least 1)
+#   lisbon-backlight --standby       0 = AW99703 in standby (UNTESTED: whether lk or the driver
+#                                    get bright again afterwards is not shown; use on purpose only)
+#
+# 0 without --standby is refused. Under the 4.14 kernel this backlight device does not exist
+# (vendor driver: /sys/class/leds/lcd-backlight), the tool reports that and does nothing.
+# Exit status: 0 ok, 1 error, 2 wrong usage.
+BL=""
+for b in /sys/class/backlight/*; do
+	[ -w "$b/brightness" ] && BL=$b && break
+done
+if [ -z "$BL" ]; then
+	echo "lisbon-backlight: kein Backlight-Geraet unter /sys/class/backlight (4.14-Kernel oder Treiber fehlt)" >&2
+	exit 1
+fi
+MAX=$(cat "$BL/max_brightness")
+show() {
+	echo "$(basename "$BL"): soll $(cat "$BL/brightness"), ist $(cat "$BL/actual_brightness" 2>/dev/null || echo ?), max $MAX"
+}
+case "$1" in
+	"") show; exit 0 ;;
+	--standby) V=0 ;;
+	*%)
+		P=${1%\%}
+		case "$P" in ''|*[!0-9]*) echo "lisbon-backlight: Prozent muss eine ganze Zahl sein" >&2; exit 2 ;; esac
+		[ "$P" -ge 1 ] && [ "$P" -le 100 ] || { echo "lisbon-backlight: Prozent 1..100" >&2; exit 2; }
+		V=$(( (P * MAX + 50) / 100 ))
+		[ "$V" -ge 1 ] || V=1
+		;;
+	*[!0-9]*) echo "Aufruf: lisbon-backlight [1-$MAX | 1-100% | --standby]" >&2; exit 2 ;;
+	*)
+		V=$1
+		[ "$V" -ge 1 ] && [ "$V" -le "$MAX" ] || {
+			echo "lisbon-backlight: Wert 1..$MAX (0 nur mit --standby)" >&2; exit 2; }
+		;;
+esac
+echo "$V" > "$BL/brightness" || exit 1
+show

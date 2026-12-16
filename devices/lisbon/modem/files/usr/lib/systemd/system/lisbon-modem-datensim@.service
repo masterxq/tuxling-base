@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=lisbon: Datenkarte umschalten (Dual-SIM)
+Documentation=file:/usr/lib/lisbon/modem/lisbon-modem
+After=lisbon-modem.service ModemManager.service NetworkManager.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/lib/lisbon/modem/lisbon-modem datensim-profil %i
+TimeoutStartSec=15min
+StandardOutput=journal
+StandardError=journal

@@ -1,0 +1,2 @@
+# As standard, but without radio drivers and services (themes with FUNK=1) and without NetworkManager.
+anzeige gpu oberflaeche strom ton sensoren sar kamera video fingerabdruck suspend

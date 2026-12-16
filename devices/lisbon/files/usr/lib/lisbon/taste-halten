@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# taste-halten <device> <key code> <seconds> <command> [arguments]
+# Starts the command when the key is held that long. Short presses stay untouched (the device is not
+# opened exclusively). For actions the user interface does not know as a shortcut (long press).
+import os, select, struct, subprocess, sys
+
+EV = struct.Struct("qqHHi")	# struct input_event, 64 Bit
+EV_KEY = 1
+
+def main():
+    dev, code, hold, cmd = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), sys.argv[4:]
+    fd = os.open(dev, os.O_RDONLY)
+    down = False
+    fired = False
+    while True:
+        ready, _, _ = select.select([fd], [], [], hold if down and not fired else None)
+        if not ready:
+            fired = True
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
+            continue
+        data = os.read(fd, EV.size * 16)
+        for off in range(0, len(data) - EV.size + 1, EV.size):
+            _, _, typ, c, val = EV.unpack_from(data, off)
+            if typ == EV_KEY and c == code:
+                if val == 1:
+                    down, fired = True, False
+                elif val == 0:
+                    down = False
+
+main()

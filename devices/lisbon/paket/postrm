@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+P=/etc/pam.d/kde-fingerprint
+case "$1" in
+remove|abort-install|disappear)
+	if [ -L $P ] && [ "$(readlink $P)" = /usr/share/tuxling/etc/pam.d/kde-fingerprint ]; then rm -f $P; fi
+	dpkg-divert --package tuxling-lisbon --rename --remove $P >/dev/null
+	;;
+esac
+exit 0

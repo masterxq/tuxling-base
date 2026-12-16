@@ -1,0 +1,8 @@
+[Unit]
+Description=lisbon: PSCI-Idle (cpu-off) einschalten
+ConditionPathExistsGlob=/sys/devices/system/cpu/cpu0/cpuidle/state1
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for s in /sys/devices/system/cpu/cpu[0-9]*/cpuidle/state[1-9]/disable; do echo 0 > $s; done'

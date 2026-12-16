@@ -1,0 +1,116 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Holds a logind block inhibitor for sleep while an audio playback stream of PipeWire runs (a notification sound of an
+# application, music with the display off), so that the power manager suspends only after the sound ended.
+# PipeWire nodes come from "pw-dump --monitor"; a playback stream is a node of media.class Stream/Output/Audio in
+# state "running". The inhibitor is a "systemd-inhibit ... sleep infinity" child that is ended shortly after the last
+# stream, so that a sound repeated with short pauses (feedbackd) holds without gaps.
+import json
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+RELEASE_DELAY = 0.5  # s
+
+nodes = {}      # id -> (media class, state, name)
+holder = None   # systemd-inhibit child while playing
+release = None  # timer that ends the holder
+lock = threading.Lock()
+
+
+def log(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def playing():
+    return sorted({name for cls, state, name in nodes.values() if cls.startswith("Stream/Output/Audio") and state == "running"})
+
+
+def end_holder():
+    global holder, release
+    with lock:
+        release = None
+        if holder is not None:
+            holder.terminate()
+            holder.wait()
+            holder = None
+            log("playback ended, sleep allowed")
+
+
+def update_holder(delay=RELEASE_DELAY):
+    global holder, release
+    names = playing()
+    with lock:
+        if names and release is not None:
+            release.cancel()
+            release = None
+        if names and holder is None:
+            holder = subprocess.Popen(["systemd-inhibit", "--what=sleep", "--mode=block", "--who=Audio playback",
+                                       "--why=" + ", ".join(names), "sleep", "infinity"],
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+            log("playback: " + ", ".join(names) + ", sleep inhibited")
+        if names or holder is None or release is not None:
+            return
+        release = threading.Timer(delay, end_holder)
+        release.daemon = True
+        release.start()
+
+
+def apply(objects):
+    for obj in objects:
+        ident = obj.get("id")
+        info = obj.get("info")
+        if info is None:
+            # removed
+            nodes.pop(ident, None)
+            continue
+        if obj.get("type") != "PipeWire:Interface:Node" and ident not in nodes:
+            continue
+        cls, state, name = nodes.get(ident, ("", "", ""))
+        props = info.get("props") or {}
+        cls = props.get("media.class", cls)
+        name = props.get("application.name", props.get("node.name", name)) or name
+        state = info.get("state", state)
+        nodes[ident] = (cls, state, name)
+    update_holder()
+
+
+def monitor():
+    # pw-dump prints every update as a JSON array whose closing bracket starts a line
+    proc = subprocess.Popen(["pw-dump", "--monitor", "--no-colors"], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                            text=True, bufsize=1)
+    lines = []
+    for line in proc.stdout:
+        lines.append(line)
+        if not (line.startswith("]") or line.startswith("[]")):
+            continue
+        text = "".join(lines)
+        lines = []
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError as error:
+            log(f"unreadable update from pw-dump: {error}")
+            continue
+        if isinstance(value, list):
+            apply(value)
+    proc.wait()
+
+
+def stop(*_):
+    # the signal may arrive while the lock is held
+    child = holder
+    if child is not None:
+        child.terminate()
+    sys.exit(0)
+
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+while True:
+    monitor()
+    # PipeWire went away: nothing plays
+    nodes.clear()
+    update_holder(0)
+    time.sleep(2)

@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# ModemManager rules for the MT6785 modem behind the ECCCI driver (plugin mtk-eccci).
+#
+# Single SIM: one modem from the AT port wwan0at0 and the net ports ccmni*.
+# Dual SIM (lisbon-modem.service with the 27.010 multiplexer, see lisbon-modem): one modem per SIM
+# slot, also for an empty slot (the plugin keeps its ports open and sees a SIM pushed in). Each SIM
+# has a command channel (AT primary) and a URC channel (AT secondary) on the multiplexer; their
+# gsmtty numbers depend on the mux index, so lisbon-mdinit writes the properties of each of them to
+# /run/lisbon-modem/mux/gsmtty<n> before the mux creates the devices (ID_MM_PHYSDEV_UID
+# mtk-eccci-sim1/-sim2, ID_MM_MTK_ECCCI_SIM, port type). The net ports and the two network channels
+# both SIMs share (ID_MM_MTK_ECCCI_NETAGENT=urc|cmd: interface reports and commands) belong to the
+# data SIM: lisbon-modem writes its ID_MM_PHYSDEV_UID to /run/lisbon-modem/netz and triggers a
+# change event for them (at the start of lisbon-modem.service, and with ModemManager stopped when
+# the data SIM is switched or has to move to the other slot after a card change). The other gsmtty
+# devices of the mux stay away from ModemManager.
+
+ACTION!="add|change|move|bind", GOTO="mm_mtk_eccci_end"
+
+SUBSYSTEM=="wwan", KERNEL=="wwan0at0", GOTO="mm_mtk_eccci_single"
+SUBSYSTEM=="net", KERNEL=="ccmni*", GOTO="mm_mtk_eccci_net"
+SUBSYSTEM=="tty", KERNEL=="gsmtty*", GOTO="mm_mtk_eccci_mux"
+GOTO="mm_mtk_eccci_end"
+
+LABEL="mm_mtk_eccci_mux"
+IMPORT{file}="/run/lisbon-modem/mux/%k"
+ENV{ID_MM_MTK_ECCCI_NETAGENT}=="?*", IMPORT{file}="/run/lisbon-modem/netz"
+ENV{ID_MM_MTK_ECCCI_NETAGENT}=="?*", ENV{ID_MM_PHYSDEV_UID}!="?*", GOTO="mm_mtk_eccci_end"
+ENV{ID_MM_MTK_ECCCI_SIM}!="?*", ENV{ID_MM_MTK_ECCCI_NETAGENT}!="?*", GOTO="mm_mtk_eccci_end"
+# virtual tty without parent: ModemManager filters it unless the port is allowlisted
+ENV{ID_MM_DEVICE_PROCESS}="1"
+GOTO="mm_mtk_eccci_process"
+
+LABEL="mm_mtk_eccci_net"
+# AT port and net ports belong to one modem, whatever sysfs parent they have
+ENV{ID_MM_PHYSDEV_UID}="mtk-eccci"
+IMPORT{file}="/run/lisbon-modem/netz"
+GOTO="mm_mtk_eccci_process"
+
+LABEL="mm_mtk_eccci_single"
+ENV{ID_MM_PHYSDEV_UID}="mtk-eccci"
+ENV{ID_MM_PORT_TYPE_AT_PRIMARY}="1"
+
+LABEL="mm_mtk_eccci_process"
+# claimed by the mtk-eccci plugin
+ENV{ID_MM_MTK_ECCCI}="1"
+ENV{ID_MM_CANDIDATE}="1"
+
+LABEL="mm_mtk_eccci_end"

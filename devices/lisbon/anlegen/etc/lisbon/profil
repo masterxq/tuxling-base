@@ -1,0 +1,3 @@
+# Start profile (lisbon-profil status | liste | setze <choice> | einmal <choice>).
+# Can be overridden on the kernel command line: lisbon.profil=<choice>, in addition lisbon.themen=+a,-b
+standard

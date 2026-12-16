@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# "Start Android" (app overview): after a question, make the other slot (Android) active in the bootloader and
+# restart. The work is done by lisbon-android-starten.service (lisbon-bootctl set-active andere --yes, then a
+# restart); the polkit rule 50-lisbon-android-starten.rules allows the user mobian to start this one unit
+# without a password. Way back from Android: the app "Start Linux".
+# Dialogs with kdialog.
+UNIT=lisbon-android-starten.service
+LOG=/run/lisbon-android-starten.log
+TITEL="Android starten"
+
+linux=$(sed -n 's/.*androidboot\.slot_suffix=_\([ab]\).*/\1/p' /proc/cmdline)
+case "$linux" in
+	a) android=b ;;
+	b) android=a ;;
+	*) linux='?' android='?' ;;
+esac
+
+kdialog --title "$TITEL" --warningcontinuecancel \
+	"Linux läuft (Slot $linux). Das Telefon startet neu in Android (Slot $android); offene Anwendungen werden beendet.
+Zurück zu Linux: in Android die App „Linux starten“." \
+	--continue-label "Neu starten" --cancel-label "Abbrechen" || exit 0
+
+if aus=$(systemctl start "$UNIT" 2>&1); then
+	kdialog --title "$TITEL" --passivepopup "Slot $android ist aktiv. Das Telefon startet neu …" 10
+	exit 0
+fi
+kdialog --title "$TITEL" --detailederror \
+	"Slot $android wurde nicht aktiviert, kein Neustart. Der Bootloader-Stand ist unverändert oder aus der Sicherung herstellbar (Pfad in den Details)." \
+	"$(printf '%s\n\n%s' "$aus" "$(cat "$LOG" 2>/dev/null)")"
+exit 1

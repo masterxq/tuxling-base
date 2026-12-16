@@ -1,0 +1,399 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# enchilada-installer-oem - device side of the fastboot service in the installer image of the OnePlus 6 (helper of
+# lisbon-fastboot). Interface with the installer on the PC: docs/installer.md, section "OnePlus 6".
+#
+#   getvar <name> | getvar-alle
+#   flash boot_<s>                     our boot image on the own slot (the slot abl started the installer image from)
+#   oem inhalt                         key=value lines: slot, model of abl (device.codename, device.project), GPT,
+#                                      root file system partition, dtbo, battery
+#   oem firmware                       key=value lines: per firmware partition of both slots same|different|missing
+#   oem lesen <partition> <offset> <bytes>        read-only, result for "fastboot get_staged"
+#   oem pruefsumme <partition> <offset> <bytes>   sha256 of a range
+#   oem firmware-kopieren <name>       <name>_<other slot> to <name>_<own slot> (only firmware partitions)
+#   oem dtbo-leeren                    dtbo_<s> to zeros, only if it is not empty already
+#   oem gpt <userdata-bytes>           userdata + partition linux (enchilada-gpt), the kernel reads the table anew
+#   oem dateisystem                    new ext4 in the partition linux (everything in it is lost)
+#   oem einstellungen                  key=value file from the download into the root file system
+#   oem protokoll                      log of this start for "fastboot get_staged"
+#   strom-pruefen|strom-ziel <art> <bytes>        stream targets: rootfs (tar.gz), test
+#   lesestrom-quelle rootfs                       tar.gz of the root file system (backup)
+#   neustart system|bootloader
+# Environment from lisbon-fastboot: FASTBOOT_STAGED, FASTBOOT_STAGED_BYTES, FASTBOOT_UPLOAD, FASTBOOT_ERGEBNIS,
+# FASTBOOT_DIR. Lines on stdout go to the PC as INFO; "FEHLER: <text>" is the failure text.
+# Tests on the PC: ENCHILADA_SYS, ENCHILADA_DEV, ENCHILADA_CMDLINE (file instead of /proc/cmdline), ENCHILADA_MP
+# (directory used as the mounted root file system), ENCHILADA_TEST=1 (no mount, no mke2fs, neustart only logs).
+set -u
+# every request counts as activity for the idle restart of init
+touch "${ENCHILADA_AKTIV:-/run/installer-aktiv}" 2>/dev/null
+SYS=${ENCHILADA_SYS:-/sys}
+DEV=${ENCHILADA_DEV:-/dev}
+MAXLESEN=268435456
+MP=${ENCHILADA_MP:-/mnt/root}
+LABEL=tuxling-root
+# Partitions of a slot that are not firmware: the system of the slot, its boot image and verified-boot data
+KEINE_FIRMWARE="boot dtbo system vbmeta"
+stirb() { echo "FEHLER: $*"; exit 1; }
+ergebnis() { [ -n "${FASTBOOT_ERGEBNIS:-}" ] && echo "$*" > "$FASTBOOT_ERGEBNIS"; echo "enchilada-installer-oem: $*" >&2; }
+find_part() {
+	for u in "$SYS"/class/block/*/uevent; do
+		[ "$(sed -n 's/^PARTNAME=//p' "$u")" = "$1" ] && { sed -n 's/^DEVNAME=//p' "$u"; return 0; }
+	done
+	return 1
+}
+psize() { d=$(find_part "$1") && echo $(($(cat "$SYS/class/block/$d/size") * 512)); }
+zahl() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
+SLOT=$(LISBON_CMDLINE=${ENCHILADA_CMDLINE:-} lisbon-slot 2>/dev/null) || SLOT=""
+ANDERER=""
+case "$SLOT" in a) ANDERER=b ;; b) ANDERER=a ;; esac
+# value of an abl parameter of the command line (androidboot.*)
+abl_wert() {
+	for w in $(cat "${ENCHILADA_CMDLINE:-/proc/cmdline}" 2>/dev/null); do
+		case "$w" in "$1"=*) echo "${w#*=}"; return 0 ;; esac
+	done
+	return 1
+}
+eigen() { [ -n "$SLOT" ] || stirb "no slot suffix from abl (androidboot.slot_suffix missing)"; }
+
+akku() {
+	for p in "$SYS"/class/power_supply/*; do
+		[ "$(cat "$p/type" 2>/dev/null)" = Battery ] || continue
+		case "$1" in
+			soc) cat "$p/capacity" 2>/dev/null && return 0 ;;
+			mv) v=$(cat "$p/voltage_now" 2>/dev/null) && echo $((v / 1000)) && return 0 ;;
+		esac
+	done
+	return 1
+}
+
+getvar() {
+	case "$1" in
+		current-slot) eigen; echo "$SLOT" ;;
+		slot-count) echo 2 ;;
+		slot-suffixes) echo "_a,_b" ;;
+		has-slot:*|is-logical:*) echo no ;;
+		partition-type:*) find_part "${1#*:}" > /dev/null || exit 1; echo raw ;;
+		partition-size:*) s=$(psize "${1#*:}") || exit 1; printf '0x%x\n' "$s" ;;
+		battery-soc) akku soc || exit 1 ;;
+		battery-voltage) akku mv || exit 1 ;;
+		installer-version) cat /etc/lisbon-installer-version 2>/dev/null || echo unknown ;;
+		*) exit 1 ;;
+	esac
+}
+
+# names (without suffix) of the firmware partitions: every partition <name>_a that has a <name>_b, without
+# KEINE_FIRMWARE
+firmware_namen() {
+	for u in "$SYS"/class/block/*/uevent; do sed -n 's/^PARTNAME=\(.*\)_a$/\1/p' "$u"; done | sort -u | while read -r n; do
+		case " $KEINE_FIRMWARE " in *" $n "*) continue ;; esac
+		find_part "${n}_b" > /dev/null && echo "$n"
+	done
+}
+
+# ---- protected writes ----------------------------------------------------------------------------------------------
+flash() {
+	p=$1
+	eigen
+	f=${FASTBOOT_STAGED:?}
+	[ "$(od -An -tx4 -N4 "$f" | tr -d ' ')" != ed26ff3a ] || stirb "$p: image larger than max-download-size (sparse) is not written"
+	case "$p" in
+		boot_$SLOT) [ "$(head -c 8 "$f")" = "ANDROID!" ] || stirb "$p: not a boot image (header ANDROID! missing)" ;;
+		*) stirb "$p: only boot_$SLOT (firmware: oem firmware-kopieren, dtbo: oem dtbo-leeren)" ;;
+	esac
+	lisbon-schreiben "$p" "$f"
+}
+
+firmware_kopieren() {
+	n=$1
+	eigen
+	firmware_namen | grep -qxF "$n" || stirb "$n: not a firmware partition of both slots"
+	q=$(find_part "${n}_$ANDERER") && z=$(find_part "${n}_$SLOT") || stirb "$n: partition missing"
+	[ "$(psize "${n}_$ANDERER")" = "$(psize "${n}_$SLOT")" ] || stirb "$n: slots differ in size"
+	t=${FASTBOOT_DIR:-/tmp}/kopie.img
+	dd if="$DEV/$q" of="$t" bs=1M 2>/dev/null || { rm -f "$t"; stirb "${n}_$ANDERER not readable"; }
+	[ "$(sha256sum < "$t")" = "$(sha256sum < "$DEV/$q")" ] || { rm -f "$t"; stirb "${n}_$ANDERER changed while read"; }
+	lisbon-schreiben "${n}_$SLOT" "$t"; rc=$?
+	rm -f "$t"
+	exit $rc
+}
+
+# abl lays the overlays of dtbo_<s> over the device tree of the boot image; the stock overlays do not fit the
+# mainline device tree. An empty (all zero) dtbo partition has no valid table and abl boots the device tree as it is.
+dtbo_leeren() {
+	eigen
+	d=$(find_part "dtbo_$SLOT") || stirb "dtbo_$SLOT missing"
+	g=$(psize "dtbo_$SLOT")
+	if [ -z "$(tr -d '\0' < "$DEV/$d" | head -c 1)" ]; then echo "dtbo_$SLOT is empty already"; return 0; fi
+	t=${FASTBOOT_DIR:-/tmp}/dtbo-leer.img
+	head -c "$g" /dev/zero > "$t"
+	lisbon-schreiben "dtbo_$SLOT" "$t"; rc=$?
+	rm -f "$t"
+	exit $rc
+}
+
+# ---- reading -------------------------------------------------------------------------------------------------------
+lesbar() {
+	case "$1" in
+		userdata|linux|*[!A-Za-z0-9_]*|'') stirb "$1: not readable" ;;
+	esac
+	find_part "$1" || stirb "$1: unknown partition"
+}
+
+lesen() {
+	d=$(lesbar "$1") || { echo "$d"; exit 1; }
+	zahl "$2" && zahl "$3" && [ "$3" -gt 0 ] && [ "$3" -le $MAXLESEN ] || stirb "lesen <partition> <offset> <bytes> (at most $MAXLESEN)"
+	g=$(psize "$1")
+	[ $(($2 + $3)) -le "$g" ] || stirb "$1: range outside ($g bytes)"
+	dd if="$DEV/$d" of="${FASTBOOT_UPLOAD:?}" bs=1M iflag=skip_bytes,count_bytes,fullblock skip="$2" count="$3" 2>/dev/null
+	[ "$(wc -c < "$FASTBOOT_UPLOAD")" = "$3" ] || stirb "$1: not readable"
+	echo "bytes=$3"
+}
+
+pruefsumme() {
+	d=$(lesbar "$1") || { echo "$d"; exit 1; }
+	zahl "$2" && zahl "$3" || stirb "pruefsumme <partition> <offset> <bytes>"
+	g=$(psize "$1")
+	[ $(($2 + $3)) -le "$g" ] || stirb "$1: range outside ($g bytes)"
+	echo "sha256=$(dd if="$DEV/$d" bs=1M iflag=skip_bytes,count_bytes,fullblock skip="$2" count="$3" 2>/dev/null | sha256sum | cut -d' ' -f1)"
+}
+
+firmware() {
+	eigen
+	g=0 a=0
+	for n in $(firmware_namen); do
+		x=$(find_part "${n}_a") && y=$(find_part "${n}_b") || { echo "fw.$n=missing"; continue; }
+		if [ "$(psize "${n}_a")" = "$(psize "${n}_b")" ] && [ "$(sha256sum < "$DEV/$x")" = "$(sha256sum < "$DEV/$y")" ]; then
+			echo "fw.$n=same"; g=$((g + 1))
+		else
+			echo "fw.$n=different"; a=$((a + 1))
+		fi
+	done
+	echo "fw.same=$g"
+	echo "fw.different=$a"
+}
+
+# ---- root file system (partition linux) ---------------------------------------------------------------------------
+linux_dev() { d=$(find_part linux) && echo "$DEV/$d"; }
+
+# mounts the partition linux at $MP (ro|rw); returns 1 without ext4
+einhaengen() {
+	[ -n "${ENCHILADA_TEST:-}" ] && { [ -d "$MP" ]; return; }
+	d=$(linux_dev) || return 1
+	mkdir -p "$MP"
+	if [ "$1" = ro ]; then mount -t ext4 -o ro,noload "$d" "$MP" 2>/dev/null
+	else blockdev --setrw "$d" 2>/dev/null; lu_rw "$d"; mount -t ext4 -o rw,noatime "$d" "$MP" 2>/dev/null; fi
+}
+aushaengen() {
+	[ -n "${ENCHILADA_TEST:-}" ] && return 0
+	sync; umount "$MP" 2>/dev/null
+	d=$(linux_dev) && { blockdev --setro "$d"; lu_ro "$d"; }
+	return 0
+}
+# the LU flag blocks writes to all of its partitions: lifted for the write and set again afterwards
+lu_von() { basename "$(readlink -f "$SYS/class/block/${1##*/}/..")"; }
+lu_rw() { blockdev --setrw "$DEV/$(lu_von "$1")"; }
+lu_ro() { blockdev --setro "$DEV/$(lu_von "$1")"; }
+
+inhalt() {
+	echo "slot=${SLOT:-?}"
+	# model as abl reports it: androidboot.project_codename (enchilada, fajita for the 6T), project_name (17819)
+	echo "device.codename=$(abl_wert androidboot.project_codename)"
+	echo "device.project=$(abl_wert androidboot.project_name)"
+	echo "installer=$(getvar installer-version)"
+	enchilada-gpt zeigen 2>/dev/null | sed 's/^/gpt./'
+	if d=$(linux_dev); then
+		echo "rootfs.partition=${d##*/}"
+		if einhaengen ro; then
+			if [ -f "$MP/etc/lisbon-rootfs" ]; then
+				sed -n 's/^stand=/rootfs.version=/p' "$MP/etc/lisbon-rootfs"
+			elif [ -f "$MP/etc/os-release" ]; then
+				echo "rootfs.version=foreign ($(sed -n 's/^PRETTY_NAME=//p' "$MP/etc/os-release" | tr -d '"'))"
+			else
+				echo "rootfs.version=empty"
+			fi
+			echo "rootfs.kernel=$(ls "$MP/usr/lib/modules" 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
+			df -k "$MP" | awk 'NR == 2 {print "rootfs.bytes=" $2 * 1024; print "rootfs.used=" $3 * 1024}'
+			aushaengen
+		else
+			echo "rootfs.version=no-filesystem"
+		fi
+	else
+		echo "rootfs.partition=missing"
+	fi
+	if [ -n "$SLOT" ] && d=$(find_part "dtbo_$SLOT"); then
+		if [ -z "$(tr -d '\0' < "$DEV/$d" | head -c 1)" ]; then echo "dtbo_$SLOT=empty"; else echo "dtbo_$SLOT=used"; fi
+	fi
+	v=$(akku soc) && echo "battery.percent=$v"
+	v=$(akku mv) && echo "battery.mv=$v"
+	return 0
+}
+
+# nothing writable and nothing of the LU in use
+schreibbar_pruefen() {
+	rw=$(for b in "$SYS"/class/block/*; do
+		case "${b##*/}" in loop*|ram*|zram*) continue ;; esac
+		[ "$(cat "$b/ro" 2>/dev/null)" = 0 ] && echo "${b##*/}"; done | tr '\n' ' ')
+	[ -z "$rw" ] || stirb "writable before the write: $rw"
+	[ -n "${ENCHILADA_TEST:-}" ] || ! grep -q "^$DEV/$1" /proc/mounts || stirb "something is mounted on $1"
+}
+
+gpt() {
+	zahl "$1" || stirb "gpt <userdata-bytes>"
+	lu=$(enchilada-gpt zeigen | sed -n 's/^lu=//p')
+	[ -n "$lu" ] || { enchilada-gpt zeigen; exit 1; }
+	lun=${lu##*/}
+	schreibbar_pruefen "$lun"
+	blockdev --setrw "$DEV/$lun" || stirb "write protection of the LU cannot be lifted"
+	enchilada-gpt --geraet "$DEV/$lun" einrichten "$1" --ja; rc=$?
+	blockdev --flushbufs "$DEV/$lun"
+	# the kernel takes the new table (all partitions of the LU are unused in the installer image)
+	[ $rc = 0 ] && { blockdev --rereadpt "$DEV/$lun" || echo "table read again: no (visible after a restart)"; }
+	blockdev --setro "$DEV/$lun"
+	[ "$(cat "$SYS/class/block/$lun/ro")" = 1 ] || stirb "LU still writable after the write"
+	[ $rc = 0 ] || exit 1
+	# partitions that appeared through the new table start writable: read-only like everything else
+	for b in "$SYS"/class/block/"$lun"*; do [ -b "$DEV/${b##*/}" ] && blockdev --setro "$DEV/${b##*/}"; done
+	enchilada-gpt zeigen | grep -x 'layout=linux' > /dev/null || stirb "table not in the expected state after the write"
+	linux_dev > /dev/null || echo "partition linux visible only after a restart"
+}
+
+dateisystem() {
+	d=$(linux_dev) || stirb "no partition linux (oem gpt first)"
+	schreibbar_pruefen "${d##*/}"
+	[ -n "${ENCHILADA_TEST:-}" ] && { echo "dateisystem: test, nothing written"; return 0; }
+	blockdev --setrw "$d" && lu_rw "$d" || stirb "write protection cannot be lifted"
+	mke2fs -q -F -t ext4 -L $LABEL "$d"; rc=$?
+	blockdev --flushbufs "$d"; blockdev --setro "$d"; lu_ro "$d"
+	[ $rc = 0 ] || stirb "mke2fs rc=$rc"
+	echo "dateisystem: ext4 $LABEL on ${d##*/}"
+}
+
+# ---- settings ------------------------------------------------------------------------------------------------------
+# key=value lines: name, pin, ssh_schluessel (repeatable), update.<key> (order for the update through the installer
+# after the first start: /var/lib/tuxling/installer/update.conf with the lines <key>=<value>, read by
+# /usr/lib/tuxling/installer-update)
+einstellungen() {
+	f=${FASTBOOT_STAGED:?no data}
+	wert() { sed -n "s/^$1=//p" "$f" | head -n 1; }
+	name=$(wert name) pin=$(wert pin)
+	case "$name" in *[!a-z0-9-]*) stirb "phone name: only a-z, 0-9 and -" ;; esac
+	case "$pin" in *:*) stirb "PIN with a colon" ;; esac
+	! grep '^update\.' "$f" | grep -qv '^update\.[a-z]*=[0-9A-Za-z .:+_~-]*$' || stirb "invalid update order"
+	if [ -n "$pin" ]; then
+		h=$(cryptpw -m sha512 "$pin") && [ -n "$h" ] || stirb "PIN cannot be hashed"
+	fi
+	einhaengen rw || stirb "root file system cannot be mounted"
+	M=$MP
+	[ -f $M/etc/lisbon-rootfs ] || { aushaengen; stirb "no root file system in the partition linux"; }
+	if [ -n "$name" ]; then
+		echo "$name" > $M/etc/hostname
+		if grep -q '^127\.0\.1\.1' $M/etc/hosts; then sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$name/" $M/etc/hosts
+		else printf '127.0.1.1\t%s\n' "$name" >> $M/etc/hosts; fi
+		echo "name=$name"
+	fi
+	if [ -n "$pin" ]; then
+		awk -F: -v OFS=: -v h="$h" -v t=$(($(date +%s) / 86400)) '$1 == "mobian" { $2 = h; $3 = t } { print }' $M/etc/shadow > $M/etc/shadow.neu \
+			&& grep -q '^mobian:\$6\$' $M/etc/shadow.neu && cat $M/etc/shadow.neu > $M/etc/shadow && rm -f $M/etc/shadow.neu || { rm -f $M/etc/shadow.neu; aushaengen; stirb "PIN not set"; }
+		echo "pin=set"
+	fi
+	if grep -q '^ssh_schluessel=' "$f"; then
+		mkdir -p $M/root/.ssh
+		chmod 700 $M/root/.ssh
+		sed -n 's/^ssh_schluessel=//p' "$f" | while read -r k; do
+			grep -qxF "$k" $M/root/.ssh/authorized_keys 2>/dev/null || echo "$k" >> $M/root/.ssh/authorized_keys
+		done
+		chmod 600 $M/root/.ssh/authorized_keys
+		echo "ssh=$(grep -c . $M/root/.ssh/authorized_keys) keys"
+	fi
+	if grep -q '^update\.' "$f"; then
+		mkdir -p $M/var/lib/tuxling/installer
+		sed -n 's/^update\.//p' "$f" > $M/var/lib/tuxling/installer/update.conf
+		chmod 600 $M/var/lib/tuxling/installer/update.conf
+		echo "update=after the first start"
+	fi
+	aushaengen
+	rm -f "$f"
+}
+
+# ---- streams -------------------------------------------------------------------------------------------------------
+strom_pruefen() {
+	case "$1" in
+		rootfs)
+			linux_dev > /dev/null || stirb "no partition linux (oem gpt first)"
+			einhaengen ro || stirb "no ext4 in the partition linux (oem dateisystem first)"
+			aushaengen ;;
+		test) ;;
+		*) stirb "unknown stream $1" ;;
+	esac
+}
+
+strom_ziel() {
+	case "$1" in
+		rootfs)
+			einhaengen rw || { cat > /dev/null; ergebnis "root file system cannot be mounted"; exit 1; }
+			out=$(enchilada-einspielen "$MP" 2>&1); rc=$?
+			echo "$out" >&2
+			aushaengen
+			if [ $rc = 0 ]; then
+				ergebnis "$(echo "$out" | sed -n 's/^enchilada-einspielen: installed: /installed: /p' | tail -n 1)"
+			else
+				ergebnis "root file system not installed: $(echo "$out" | sed -n 's/^FEHLER: //p' | tail -n 1)"
+			fi
+			exit $rc ;;
+		test)
+			n=$(wc -c | tr -d ' ')
+			[ "$n" = "$2" ] || { ergebnis "test: $n of $2 bytes"; exit 1; }
+			ergebnis "test: $n bytes arrived" ;;
+		*) ergebnis "unknown stream $1"; exit 1 ;;
+	esac
+}
+
+lesestrom_quelle() {
+	[ "$1" = rootfs ] || { ergebnis "unknown read stream $1"; exit 1; }
+	einhaengen ro || { ergebnis "no root file system in the partition linux"; exit 1; }
+	tar -c -f - -C "$MP" . | gzip -1; rc=$?
+	aushaengen
+	[ $rc = 0 ] || { ergebnis "tar rc=$rc"; exit 1; }
+}
+
+neustart() {
+	sync
+	if [ -n "${ENCHILADA_TEST:-}" ]; then echo "neustart $1" >> "${ENCHILADA_TEST_LOG:-/dev/null}"; return 0; fi
+	umount "$MP" 2>/dev/null
+	if [ "$1" = bootloader ]; then reboot-bootloader; else reboot -f; fi
+}
+
+protokoll() {
+	{ echo "### init"; cat /tmp/init.log 2>/dev/null; echo "### fastboot"; cat /tmp/fastboot.log 2>/dev/null
+	  echo "### dmesg"; dmesg 2>/dev/null | tail -n 400; } > "${FASTBOOT_UPLOAD:?}"
+	echo "bytes=$(wc -c < "$FASTBOOT_UPLOAD")"
+}
+
+case "${1:-}" in
+	getvar) getvar "${2:-}" ;;
+	getvar-alle)
+		for v in current-slot slot-count slot-suffixes battery-soc battery-voltage installer-version; do
+			x=$(getvar $v 2>/dev/null) && echo "$v: $x"
+		done ;;
+	flash) flash "${2:-}" ;;
+	oem)
+		shift
+		case "${1:-}" in
+			inhalt) inhalt ;;
+			firmware) firmware ;;
+			lesen) lesen "${2:-}" "${3:-}" "${4:-}" ;;
+			pruefsumme) pruefsumme "${2:-}" "${3:-}" "${4:-}" ;;
+			firmware-kopieren) firmware_kopieren "${2:-}" ;;
+			dtbo-leeren) dtbo_leeren ;;
+			gpt) gpt "${2:-}" ;;
+			dateisystem) dateisystem ;;
+			einstellungen) einstellungen ;;
+			protokoll) protokoll ;;
+			*) stirb "oem ${1:-}: unknown" ;;
+		esac ;;
+	strom-pruefen) strom_pruefen "${2:-}" "${3:-}" ;;
+	strom-ziel) strom_ziel "${2:-}" "${3:-}" ;;
+	lesestrom-quelle) lesestrom_quelle "${2:-}" ;;
+	neustart) neustart "${2:-system}" ;;
+	*) echo "FEHLER: ${1:-}: unknown"; exit 2 ;;
+esac

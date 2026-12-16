@@ -1,0 +1,16 @@
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "masterxq"
+            }
+        ],
+        "Description": "tuxling splash screen",
+        "Description[de]": "Startbild von tuxling",
+        "Id": "org.tuxling.splash",
+        "License": "GPL-3.0-or-later AND CC-BY-SA-4.0",
+        "Name": "tuxling"
+    },
+    "X-Plasma-APIVersion": "2"
+}

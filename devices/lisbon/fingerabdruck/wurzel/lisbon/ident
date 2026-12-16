@@ -1,0 +1,44 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Sensor detection (lisbon-fpc-ident.service): the phone carries an FPC or a Chipone sensor. Result in
+# vendor.hw.fps.ident (fpc or chipone), then lisbon-fpc-hal.service starts the fitting HAL.
+# The sensor type is in persist/fps/vendor_id (here in the own persist of the runtime). Without the
+# entry the detection program of the FPC manufacturer runs; if it finds no FPC sensor, Chipone holds for now
+# until the Chipone HAL has set up the sensor (then lisbon-fpc-hal.service writes the entry).
+# The TEE service needs a moment after its start, therefore up to 20 s of retries.
+set -u
+result=/run/lisbon-props/vendor.hw.fps.ident
+vendor_id=/mnt/vendor/persist/fps/vendor_id
+chipone_hal=/vendor/bin/hw/android.hardware.biometrics.fingerprint@2.1-service-chipone
+export LD_LIBRARY_PATH=/vendor/lib64:/system/lib64:/lisbon/lib
+export LD_PRELOAD=/lisbon/lib/liblisbon-propshim.so
+
+if [ "$(/bin/busybox cat "$vendor_id" 2>/dev/null)" = chipone ] && [ -f "$chipone_hal" ]; then
+	echo chipone > "$result"
+	echo "vendor.hw.fps.ident=chipone"
+	exit 0
+fi
+
+i=0
+while [ $i -lt 10 ]; do
+	/bin/busybox rm -f "$result"
+	/bin/busybox timeout 12 /system/bin/linker64 /vendor/bin/hw/fpc_ident >/run/lisbon-fpc/ident.log 2>&1
+	if [ "$(/bin/busybox cat "$result" 2>/dev/null)" = fpc ]; then
+		/bin/busybox sed -n 's/.*\(Device ID: [0-9]*\).*/\1/p' /run/lisbon-fpc/ident.log
+		/bin/busybox mkdir -p "${vendor_id%/*}"
+		echo fpc > "$vendor_id"
+		echo "vendor.hw.fps.ident=fpc"
+		exit 0
+	fi
+	i=$((i + 1))
+	/bin/busybox sleep 2
+done
+
+if [ -f "$chipone_hal" ]; then
+	echo chipone > "$result"
+	echo "kein FPC-Sensor erkannt, versuche Chipone (Protokoll: /run/lisbon-fpc/ident.log)"
+	echo "vendor.hw.fps.ident=chipone"
+	exit 0
+fi
+echo "FPC-Sensor nicht erkannt (Protokoll: /run/lisbon-fpc/ident.log)" >&2
+exit 1

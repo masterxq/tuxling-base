@@ -1,0 +1,17 @@
+# Radio services (cellular, WLAN, Bluetooth, GNSS, NFC). mobian-base brings bluez, wpasupplicant and network-manager.
+modemmanager
+mobile-broadband-provider-info
+# Connectivity check of NetworkManager (check address network-test.debian.org; every 5 min while awake and after
+# every connection set-up): without it NetworkManager reports full connectivity for every default route. lull calls
+# apps that need the network in the window only after a passed check.
+network-manager-config-connectivity-debian
+# iw: /usr/lib/lisbon/wlan-schlaf asks for the wake-on-WLAN support of the WLAN device
+iw
+# location service; the device brings the source (lisbon: NMEA from lisbon-gnss.socket)
+geoclue-2.0
+# scripts of the devices and the leap second table for GNSS.
+python3
+tzdata
+# NFC: neard (D-Bus org.neard), nfctool for checks
+neard
+neard-tools

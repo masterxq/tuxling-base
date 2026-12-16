@@ -1,0 +1,101 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Creates the calibration and NVRAM copy for the modem (once, as root). Under Mobian
+# lisbon-modem-nv.service calls it at the first start when the copy is missing.
+#   lisbon-modem-nvcopy            create the copy in /var/lib/lisbon-modem/nv (stops if it is there already)
+#   lisbon-modem-nvcopy --neu      move an existing copy to nv.alt-<time> and create it anew
+#   lisbon-modem-nvcopy --pruefen  only check the source partitions and print checksums
+#
+# The sources nvdata, nvcfg, protect1, protect2 (ext4) and nvram (raw) are ONLY READ:
+#  - the block device has to be ro=1 (else stop); the script changes nothing,
+#  - mounts use -o ro,noload (no journal replay, no write accesses of ext4),
+#  - before mounting and after unmounting the sha256sum of every device is taken; if they differ,
+#    the script stops and reports it (proof that nothing was written),
+#  - nvram is read with dd only.
+# The target is /var/lib/lisbon-modem/nv/{nvdata,nvcfg,protect_f,protect_s,mdlpm,vendor_de_md}, nvram.img.
+# Only the modem writes to this copy later (lisbon-modem-fsd); Android on the other slot does not see it.
+# Contents (IMEI, calibration) are never printed; the log holds only names, sizes, checksums.
+set -u
+NV=/var/lib/lisbon-modem/nv
+TMP=/run/lisbon-modem-nvcopy
+LOG=/var/lib/lisbon-modem/nvcopy.log
+MODE=${1:-}
+
+err() { echo "lisbon-modem-nvcopy: FEHLER: $*" >&2; exit 1; }
+say() { echo "$*" | tee -a $LOG; }
+
+[ "$(id -u)" = 0 ] || err "nur als root"
+mkdir -p /var/lib/lisbon-modem
+case "$MODE" in
+	""|--neu|--pruefen) ;;
+	*) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
+if [ -e $NV ] && [ "$MODE" = "" ]; then err "$NV existiert schon (--neu legt sie neu an)"; fi
+
+dev_of() {	# dev_of <partition> -> /dev/sdXN (GPT-Name PARTNAME)
+	for u in /sys/class/block/*/uevent; do
+		[ "$(sed -n 's/^PARTNAME=//p' "$u")" = "$1" ] || continue
+		d=/dev/$(sed -n 's/^DEVNAME=//p' "$u")
+		[ -b "$d" ] || return 1
+		echo "$d"
+		return 0
+	done
+	return 1
+}
+ro_of() { cat "/sys/class/block/${1#/dev/}/ro" 2>/dev/null; }
+
+say "=== $(date -Iseconds) lisbon-modem-nvcopy ${MODE:-}"
+PARTS="nvdata nvcfg protect1 protect2 nvram"
+for p in $PARTS; do
+	d=$(dev_of $p) || err "Partition $p nicht gefunden"
+	[ "$(ro_of "$d")" = 1 ] || err "$p ($d) ist nicht schreibgeschuetzt (ro=$(ro_of "$d")); Abbruch ohne Zugriff"
+	sum=$(sha256sum "$d" | cut -d' ' -f1)
+	eval "SUM_$p=$sum"
+	say "vorher $p $d ro=1 sha256=$sum"
+done
+[ "$MODE" = --pruefen ] && exit 0
+
+if [ -e $NV ]; then
+	alt=$NV.alt-$(date +%Y%m%d%H%M%S)
+	mv $NV "$alt" || err "kann $NV nicht verschieben"
+	say "alte Kopie -> $alt"
+fi
+mkdir -p $TMP $NV.neu
+fail=0
+for map in nvdata:nvdata nvcfg:nvcfg protect1:protect_f protect2:protect_s; do
+	p=${map%%:*} dst=${map#*:}
+	d=$(dev_of $p)
+	mkdir -p $TMP/$p $NV.neu/$dst
+	if ! mount -t ext4 -o ro,noload "$d" $TMP/$p; then
+		say "FEHLER: mount -o ro,noload $p"; fail=1; continue
+	fi
+	# copy the content with modes and times (the source stays unchanged, mounted read-only)
+	cp -a $TMP/$p/. $NV.neu/$dst/ || { say "FEHLER: Kopie $p"; fail=1; }
+	n=$(find $NV.neu/$dst -type f | wc -l)
+	b=$(du -sk $NV.neu/$dst | cut -f1)
+	umount $TMP/$p || { say "FEHLER: umount $p"; fail=1; }
+	say "kopiert $p -> nv/$dst: $n Dateien, $b KiB"
+done
+d=$(dev_of nvram)
+dd if="$d" of=$NV.neu/nvram.img bs=1M 2>/dev/null || { say "FEHLER: dd nvram"; fail=1; }
+say "kopiert nvram -> nv/nvram.img: $(du -k $NV.neu/nvram.img | cut -f1) KiB"
+# create the drives U: and Q: of the modem (Android: /data/vendor/mdlpm, /data/vendor_de/md) empty
+mkdir -p $NV.neu/mdlpm $NV.neu/vendor_de_md
+rmdir $TMP/* $TMP 2>/dev/null
+
+# proof: sources unchanged
+for p in $PARTS; do
+	d=$(dev_of $p)
+	sum=$(sha256sum "$d" | cut -d' ' -f1)
+	eval "old=\$SUM_$p"
+	if [ "$sum" = "$old" ]; then
+		say "nachher $p unveraendert (sha256 gleich)"
+	else
+		say "FEHLER: $p hat sich veraendert ($old -> $sum)"; fail=1
+	fi
+done
+[ $fail = 0 ] || { say "Kopie unvollstaendig, bleibt in $NV.neu"; exit 1; }
+chmod 700 $NV.neu
+mv $NV.neu $NV
+(cd $NV && find . -type f | sort | xargs sha256sum) > /var/lib/lisbon-modem/nv-start.sha256
+say "fertig: $NV ($(du -sk $NV | cut -f1) KiB), Pruefsummen der Ausgangskopie: /var/lib/lisbon-modem/nv-start.sha256"

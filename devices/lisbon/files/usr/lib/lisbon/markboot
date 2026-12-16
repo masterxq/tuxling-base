@@ -1,0 +1,62 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Tells the bootloader "running slot started successfully" (A/B control in the partition misc, lisbon-bootctl)
+# and confirms a new kernel (tuxling-kernel-select --boot-ok: symlink /boot/tuxling/good); afterwards at most
+# three kernel packages stay installed (tuxling-kernel-select --prune).
+# Without this report lk takes one try off at every start of the Linux slot and starts the other slot at 0
+# (Android); a kernel on probation falls back to good in the initramfs after 3 failed starts already.
+# Started successfully means: lisbon-bootok reports the complete start, then LAUFZEIT seconds of running time
+# (sleep does not count the time in the system sleep). If the system is shut down cleanly before,
+# "tuxling-kernel-select --shutdown" (ExecStop of the unit) gives the try of this start back.
+# The running slot comes from androidboot.slot_suffix (lk); without it nothing is marked.
+# The initramfs sets misc read-only; the protection is lifted only for the 32 bytes and set again
+# afterwards (see below). Switch off: systemctl mask lisbon-markboot.service
+set -u
+B=/usr/lib/lisbon/lisbon-bootctl
+K=/usr/sbin/tuxling-kernel-select
+M=/dev/disk/by-partlabel/misc
+LAUFZEIT=${LISBON_MARKBOOT_LAUFZEIT:-300}
+
+case " $(cat /proc/cmdline) " in
+*" androidboot.slot_suffix=_a "*) S=a ;;
+*" androidboot.slot_suffix=_b "*) S=b ;;
+*) echo "laufender Slot unbekannt (androidboot.slot_suffix fehlt), nichts markiert"; exit 0 ;;
+esac
+
+# wait for the end of lisbon-bootok (runs until 30 s after the end of the start)
+n=0
+while :; do
+	s=$(systemctl show -p ActiveState --value lisbon-bootok.service)
+	[ "$s" = inactive ] || [ "$s" = failed ] && break
+	n=$((n + 1)); [ $n -lt 120 ] || { echo "lisbon-bootok nach 10 min nicht fertig, nichts markiert"; exit 0; }
+	sleep 5
+done
+[ "$(systemctl show -p Result --value lisbon-bootok.service)" = success ] \
+	&& [ -n "$(systemctl show -p ExecMainExitTimestamp --value lisbon-bootok.service)" ] \
+	|| { echo "Start nicht als gelungen gemeldet, nichts markiert"; exit 0; }
+
+# deliver the fallback message of the initramfs (if there is one) during the waiting time
+[ ! -x $K ] || $K --notify &
+sleep "$LAUFZEIT"
+
+[ -b $M ] || { echo "Partition misc nicht gefunden, nichts markiert"; exit 0; }
+st=$($B status $M) || { echo "$st"; exit 1; }
+rc=0
+if ! echo "$st" | grep -q "^aktiver suffix: _$S "; then
+	echo "aktiver Slot ist nicht der laufende ($S), nichts markiert"
+elif echo "$st" | grep -q "^slot $S: .* erfolgreich=1 "; then
+	echo "Slot $S ist schon markiert"
+else
+	# Write protection: the initramfs sets the drive and every partition read-only one by one. For the write
+	# open both switches (the other partitions keep their own) and close them again afterwards.
+	T=$(readlink -f $M); G=/dev/$(basename "$(dirname "$(readlink -f /sys/class/block/${T#/dev/})")")
+	[ -b "$G" ] || { echo "Laufwerk zu $T nicht gefunden, nichts markiert"; exit 1; }
+	rg=$(blockdev --getro $G); rt=$(cat /sys/class/block/${T#/dev/}/ro)
+	[ "$rg" = 0 ] || blockdev --setrw $G
+	[ "$rt" = 0 ] || blockdev --setrw $T
+	$B mark-successful $S --yes $T; rc=$?
+	[ "$rt" = 0 ] || blockdev --setro $T
+	[ "$rg" = 0 ] || blockdev --setro $G
+fi
+[ $rc = 0 ] || exit $rc
+[ ! -x $K ] || { $K --boot-ok; $K --prune; }

@@ -1,0 +1,4 @@
+# Do not disturb shows no popups, not even critical ones (incoming call); the shell handles sound and vibration
+# (alarm clock yes, calls no). The user can change it in the notification settings.
+[Notifications]
+CriticalInDndMode=false

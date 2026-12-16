@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lisbon-stock-schreiben <abbild> - stock data (image in the format of vendor_boot_<slot>, docs/stock-daten.md) into
+# the partition vendor_boot_<s> of the own slot (slot from androidboot.slot_suffix, lisbon-slot). Used by the
+# installer image (fastboot flash vendor_boot_<s>).
+# The image is checked first (header and payload with lisbon-stock kopf, size against the partition); lisbon-schreiben
+# writes it with only this partition and its LU writable and reads it back; then the header is checked once more on
+# the partition. Only the length of the image is written. The next start unpacks the data (lisbon-stock-laden).
+# Exit code 0 written and checked, 1 failure (last line "FEHLER: <grund>"), 2 usage.
+# Tests on the PC: LISBON_SYS and LISBON_DEV instead of /sys and /dev, blockdev from PATH, LISBON_CMDLINE for lisbon-slot.
+set -u
+SYS=${LISBON_SYS:-/sys}
+DEV=${LISBON_DEV:-/dev}
+T=${1:-}
+[ -n "$T" ] || { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+stirb() { echo "FEHLER: vendor_boot: $*"; exit 1; }
+SLOT=$(lisbon-slot) || stirb "no slot suffix from lk (androidboot.slot_suffix=_a|_b missing): nothing written"
+[ -f "$T" ] || stirb "$T missing"
+BYTES=$(wc -c < "$T")
+[ "$BYTES" -ge 4096 ] || stirb "image of $BYTES bytes too short"
+kopf=$(lisbon-stock kopf "$T" 2>&1) || stirb "invalid image: $(echo "$kopf" | tail -n 1)"
+echo "lisbon-stock-schreiben: image valid ($(echo "$kopf" | sed -n 's/^stock=//p'), $BYTES bytes), target vendor_boot_$SLOT"
+lisbon-schreiben "vendor_boot_$SLOT" "$T" || exit 1
+for u in "$SYS"/class/block/*/uevent; do
+	[ "$(sed -n 's/^PARTNAME=//p' "$u")" = "vendor_boot_$SLOT" ] && VB=$(sed -n 's/^DEVNAME=//p' "$u")
+done
+lisbon-stock kopf "$DEV/$VB" > /dev/null 2>&1 || stirb "check: header in vendor_boot_$SLOT invalid after the write"
+echo "lisbon-stock-schreiben: vendor_boot_$SLOT written and checked"

@@ -1,0 +1,16 @@
+[Unit]
+Description=lisbon: create the working copy of the modem NV (once, source partitions read-only)
+Documentation=file:/usr/lib/lisbon/modem/lisbon-modem-nvcopy
+# The modem reads and writes its NV files through the file service. Under Linux it works on a copy below
+# /var/lib/lisbon-modem/nv; the partitions nvdata, nvcfg, protect1/2 and nvram stay untouched.
+DefaultDependencies=no
+After=local-fs.target
+Before=lisbon-modem.service shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=!/var/lib/lisbon-modem/nv
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/lisbon/modem/lisbon-modem-nvcopy
+TimeoutStartSec=300

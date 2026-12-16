@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+# Defaults of org.kde.breeze.mobile (wallpaper, splash): ours replace the file of plasma-mobile, whose version is
+# kept as defaults.debian.
+L=/usr/share/plasma/look-and-feel/org.kde.breeze.mobile/contents/defaults
+case "$1" in
+install|upgrade)
+	case "$(dpkg-divert --listpackage $L)" in
+	tuxling-common) ;;
+	*) dpkg-divert --package tuxling-common --rename --divert $L.debian --add $L >/dev/null ;;
+	esac
+	;;
+esac
+exit 0

@@ -1,0 +1,14 @@
+# Device values for /usr/lib/tuxling/alltag-waechter/alltag-waechter.py; own values in /etc/default/tuxling-alltag
+# (same keys, read after this file). Meaning of the keys: head of alltag-waechter.py.
+IRQ_network='^wlan0$|^DPMAIF'
+IRQ_telephony='^CCIF'
+IRQ_modem_wdt='^MD_WDT$'
+IRQ_pmic='^mt6358-irq$|^mt6359'
+IRQ_powermanagement='tcpc|mt6360'
+IRQ_biometric='(?i)finger|fpc'
+PMIC_KEYS=mtk-pmic-keys
+PROCESSES=lisbon-modem-f
+PACKAGES=linux-image-lisbon
+SOUND_CARD=mt6785
+BATTERY=battery
+MOTO_BOOTLOG='0x7a600000 0x800000'

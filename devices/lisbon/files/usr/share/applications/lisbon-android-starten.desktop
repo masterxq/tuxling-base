@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Android starten
+Comment=Telefon mit dem Android auf dem anderen Slot neu starten
+Exec=/usr/lib/lisbon/android-starten
+TryExec=/usr/lib/lisbon/android-starten
+Icon=system-reboot
+Terminal=false
+Categories=System;
+Keywords=Android;Slot;Neustart;Boot;
+X-Purism-FormFactor=Workstation;Mobile;
+StartupNotify=true

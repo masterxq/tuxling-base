@@ -1,0 +1,18 @@
+[Unit]
+Description=lisbon: Prepare GNSS constellation settings
+ConditionPathExists=/run/lisbon-stock/gnss/vendor/etc/MNL_Config.xml
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/usr/share/tuxling/default/lisbon-gnss
+EnvironmentFile=-/etc/lisbon/gnss.conf
+ExecStart=/usr/bin/python3 -I /usr/libexec/lisbon/gnss-configure
+User=lisbon-gnss
+Group=lisbon-gnss
+StateDirectory=lisbon-gnss
+StateDirectoryMode=0700
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
