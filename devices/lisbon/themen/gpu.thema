@@ -1,4 +1,4 @@
-BESCHREIBUNG="GPU Mali-G76 (panfrost), Obergrenze 735 MHz per udev-Regel"
+BESCHREIBUNG="GPU Mali-G76 (panfrost), capped at 735 MHz by a udev rule"
 MODULE="panfrost gpu_sched clk_mt6785_mfg"
 LADEN=""
 UNITS=""

@@ -110,7 +110,7 @@ int main(int argc, char **argv)
 		case 'f': hold_touch = atof(optarg); break;
 		case 't': timeout = atof(optarg); break;
 		default:
-			fprintf(stderr, "Aufruf: %s [-k s] [-f s] [-t s]\n", argv[0]);
+			fprintf(stderr, "usage: %s [-k s] [-f s] [-t s]\n", argv[0]);
 			return 2;
 		}
 	}

@@ -101,17 +101,17 @@ static int kopf_lesen(int fd, struct kopf *k)
 
 	memset(k, 0, sizeof(*k));
 	if (lseek(fd, 0, SEEK_SET) != 0 || lies_voll(fd, k->text, KOPF)) {
-		meldung("Kopf nicht lesbar (%s)", strerror(errno));
+		meldung("header not readable (%s)", strerror(errno));
 		return 2;
 	}
 	k->text[KOPF] = 0;
 	groesse = lseek(fd, 0, SEEK_END);
 	if (groesse < KOPF) {
-		meldung("Geraet kleiner als der Kopf%s", "");
+		meldung("device smaller than the header%s", "");
 		return 1;
 	}
 	if (strncmp(k->text, "LISBON-STOCK 1\n", 15)) {
-		meldung("erste Zeile ist nicht \"LISBON-STOCK 1\"%s", "");
+		meldung("the first line is not \"LISBON-STOCK 1\"%s", "");
 		return 1;
 	}
 	memcpy(t, k->text, sizeof(t));
@@ -124,19 +124,19 @@ static int kopf_lesen(int fd, struct kopf *k)
 		}
 		wert = strchr(zeile, '=');
 		if (!wert) {
-			meldung("Kopfzeile ohne '=': %.60s", zeile);
+			meldung("header line without '=': %.60s", zeile);
 			return 1;
 		}
 		*wert++ = 0;
 		if (!strcmp(zeile, "format")) {
 			if (strcmp(wert, "1")) {
-				meldung("format=%s unbekannt", wert);
+				meldung("unknown format=%s", wert);
 				return 1;
 			}
 			f_format = 1;
 		} else if (!strcmp(zeile, "kompression")) {
 			if (strcmp(wert, "none") && strcmp(wert, "xz")) {
-				meldung("kompression=%s unbekannt", wert);
+				meldung("unknown kompression=%s", wert);
 				return 1;
 			}
 			strcpy(k->kompression, wert);
@@ -145,13 +145,13 @@ static int kopf_lesen(int fd, struct kopf *k)
 			errno = 0;
 			k->bytes = strtoull(wert, &ende, 10);
 			if (errno || ende == wert || *ende || *wert == '-' || !k->bytes) {
-				meldung("nutzlast_bytes=%s ungueltig", wert);
+				meldung("invalid nutzlast_bytes=%s", wert);
 				return 1;
 			}
 			f_bytes = 1;
 		} else if (!strcmp(zeile, "nutzlast_sha256")) {
 			if (!ist_hex64(wert)) {
-				meldung("nutzlast_sha256 ungueltig%s", "");
+				meldung("invalid nutzlast_sha256%s", "");
 				return 1;
 			}
 			memcpy(k->sha, wert, 65);
@@ -159,11 +159,11 @@ static int kopf_lesen(int fd, struct kopf *k)
 		}
 	}
 	if (!f_format || !f_komp || !f_bytes || !f_sha) {
-		meldung("Pflichtschluessel fehlt (format, kompression, nutzlast_bytes, nutzlast_sha256)%s", "");
+		meldung("a required key is missing (format, kompression, nutzlast_bytes, nutzlast_sha256)%s", "");
 		return 1;
 	}
 	if (k->bytes > (unsigned long long)(groesse - KOPF)) {
-		meldung("nutzlast_bytes groesser als die Partition%s", "");
+		meldung("nutzlast_bytes larger than the partition%s", "");
 		return 1;
 	}
 	return 0;
@@ -183,19 +183,19 @@ static int nutzlast(int fd, const struct kopf *k, int out)
 	while (rest) {
 		size_t n = rest < sizeof(buf) ? (size_t)rest : sizeof(buf);
 		if (lies_voll(fd, buf, n)) {
-			meldung("Nutzlast nicht lesbar (%s)", strerror(errno));
+			meldung("payload not readable (%s)", strerror(errno));
 			return 2;
 		}
 		sha256_update(&s, buf, n);
 		if (out >= 0 && schreib_voll(out, buf, n)) {
-			meldung("Ausgabe gescheitert (%s)", strerror(errno));
+			meldung("output failed (%s)", strerror(errno));
 			return 2;
 		}
 		rest -= n;
 	}
 	sha256_hex(&s, hex);
 	if (strcmp(hex, k->sha)) {
-		meldung("sha256 der Nutzlast weicht ab (%s)", hex);
+		meldung("sha256 of the payload differs (%s)", hex);
 		return 1;
 	}
 	return 0;
@@ -209,7 +209,7 @@ static int cmd_kopf(const char *geraet, int ausgeben)
 
 	fd = open(geraet, O_RDONLY | O_CLOEXEC);
 	if (fd < 0) {
-		meldung("%s nicht lesbar", geraet);
+		meldung("%s not readable", geraet);
 		return 2;
 	}
 	rc = kopf_lesen(fd, &k);
@@ -361,7 +361,7 @@ static int cmd_auspacken(const char *ziel)
 	umask(022);
 	wurzel = open(ziel, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (wurzel < 0) {
-		meldung("Ziel %s fehlt", ziel);
+		meldung("target %s missing", ziel);
 		return 2;
 	}
 	for (;;) {
@@ -374,7 +374,7 @@ static int cmd_auspacken(const char *ziel)
 		if (lies_block(h)) {
 			if (nullbloecke)
 				break;	/* one zero block and end of file: accept */
-			meldung("Archiv endet mitten im Eintrag%s", "");
+			meldung("the archive ends in the middle of an entry%s", "");
 			return 1;
 		}
 		for (i = 0; i < 512 && !h[i]; i++)
@@ -389,13 +389,13 @@ static int cmd_auspacken(const char *ziel)
 			summe += (i >= 148 && i < 156) ? ' ' : h[i];
 		soll = oktal((char *)h + 148, 8);
 		if (summe != soll || memcmp(h + 257, "ustar", 5)) {
-			meldung("kein ustar-Kopf oder Kopfpruefsumme falsch%s", "");
+			meldung("no ustar header or header checksum wrong%s", "");
 			return 1;
 		}
 		typ = (char)h[156];
 		groesse = oktal((char *)h + 124, 12);
 		if (h[124] & 0x80) {
-			meldung("Groessenangabe im Binaerformat nicht unterstuetzt%s", "");
+			meldung("size in binary format not supported%s", "");
 			return 1;
 		}
 		mode = (unsigned int)oktal((char *)h + 100, 8);
@@ -428,7 +428,7 @@ static int cmd_auspacken(const char *ziel)
 			buf = calloc(1, (size_t)groesse + 1);
 			if (!buf || daten(groesse, -1, buf, (size_t)groesse)) {
 				free(buf);
-				meldung("Zusatzkopf nicht lesbar%s", "");
+				meldung("extended header not readable%s", "");
 				return 1;
 			}
 			if (typ == 'x')
@@ -446,7 +446,7 @@ static int cmd_auspacken(const char *ziel)
 			continue;	/* the root itself */
 		}
 		if (!pfad_ok(name, pfad)) {
-			meldung("abgelehnt (Pfad): %s", name);
+			meldung("refused (path): %s", name);
 			fehler = 1;
 			if (daten(groesse, -1, NULL, 0))
 				return 1;
@@ -462,11 +462,11 @@ static int cmd_auspacken(const char *ziel)
 			if (d >= 0)
 				close(d);
 			if (fd < 0) {
-				meldung("abgelehnt (nicht anlegbar oder doppelt): %s", pfad);
+				meldung("refused (cannot be created, or twice): %s", pfad);
 				fehler = 1;
 			}
 			if (daten(groesse, fd, NULL, 0)) {
-				meldung("Archiv endet mitten in %s", pfad);
+				meldung("the archive ends in the middle of %s", pfad);
 				if (fd >= 0)
 					close(fd);
 				return 1;
@@ -480,7 +480,7 @@ static int cmd_auspacken(const char *ziel)
 		case '5':
 			d = ordner(pfad, 1);
 			if (d < 0) {
-				meldung("abgelehnt (Ordner nicht anlegbar): %s", pfad);
+				meldung("refused (cannot create the folder): %s", pfad);
 				fehler = 1;
 			} else {
 				fchmod(d, 0755);
@@ -494,12 +494,12 @@ static int cmd_auspacken(const char *ziel)
 
 			/* only relative links without ".." (they stay in the tree; the kernel follows links when loading firmware) */
 			if (!pfad_ok(verweis, ziel_ok) || strstr(verweis, "..")) {
-				meldung("abgelehnt (Verweis nach ausserhalb): %s", pfad);
+				meldung("refused (link to the outside): %s", pfad);
 				fehler = 1;
 			} else {
 				d = ordner(pfad, 0);
 				if (d < 0 || symlinkat(verweis, d, basis(pfad))) {
-					meldung("abgelehnt (Verweis nicht anlegbar): %s", pfad);
+					meldung("refused (cannot create the link): %s", pfad);
 					fehler = 1;
 				}
 				if (d >= 0)
@@ -510,13 +510,13 @@ static int cmd_auspacken(const char *ziel)
 			break;
 		}
 		default:
-			meldung("abgelehnt (Art des Eintrags): %s", pfad);
+			meldung("refused (kind of entry): %s", pfad);
 			fehler = 1;
 			if (daten(groesse, -1, NULL, 0))
 				return 1;
 		}
 	}
-	fprintf(stderr, "%s: %d Dateien ausgepackt%s\n", prog, dateien, fehler ? ", Eintraege abgelehnt" : "");
+	fprintf(stderr, "%s: %d files unpacked%s\n", prog, dateien, fehler ? ", entries refused" : "");
 	return fehler;
 }
 
@@ -528,6 +528,6 @@ int main(int argc, char **argv)
 		return cmd_kopf(argv[2], 0);
 	if (argc == 3 && !strcmp(argv[1], "auspacken"))
 		return cmd_auspacken(argv[2]);
-	fprintf(stderr, "Aufruf: %s kopf <geraet> | nutzlast <geraet> | auspacken <ziel>\n", prog);
+	fprintf(stderr, "usage: %s kopf <device> | nutzlast <device> | auspacken <target>\n", prog);
 	return 2;
 }

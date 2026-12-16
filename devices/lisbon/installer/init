@@ -94,11 +94,11 @@ if gadget; then
 		log "usb $UDC fastboot pid=$FBPID"
 		tty "USB    fastboot ready (serial number as in the bootloader)"
 	else
-		log "FEHLER usb: kein UDC"
+		log "ERROR usb: no UDC"
 		tty "USB    ERROR: no UDC"
 	fi
 else
-	log "FEHLER gadget"
+	log "ERROR gadget"
 	tty "USB    ERROR: gadget not created"
 fi
 tty "The phone waits for tuxling-installer on the PC."
@@ -117,7 +117,7 @@ tty "The phone waits for tuxling-installer on the PC."
 # so the gadget is unbound and bound again)
 while true; do
 	wait $FBPID 2>/dev/null
-	log "lisbon-fastboot beendet, Neustart"
+	log "lisbon-fastboot ended, restarting"
 	sleep 1
 	echo "" > $G/UDC 2>/dev/null
 	fastboot_start

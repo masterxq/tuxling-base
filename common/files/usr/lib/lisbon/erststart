@@ -9,7 +9,7 @@ ssh-keygen -A >/dev/null
 if [ -s /var/lib/tuxling/caps.list ] && command -v setcap >/dev/null; then
 	while read -r pfad caps; do
 		[ -n "$caps" ] && [ -e "/$pfad" ] || continue
-		setcap "$caps" "/$pfad" || echo "erststart: setcap $caps /$pfad gescheitert" >&2
+		setcap "$caps" "/$pfad" || echo "erststart: setcap $caps /$pfad failed" >&2
 	done < /var/lib/tuxling/caps.list
 fi
 mkdir -p /var/lib/lisbon

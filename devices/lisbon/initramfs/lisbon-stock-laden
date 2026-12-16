@@ -28,4 +28,4 @@ done
 rm -rf "$Z"
 mv "$Z.neu" "$Z" || exit 2
 chmod 755 "$Z"
-echo "ausgepackt nach $Z"
+echo "unpacked to $Z"

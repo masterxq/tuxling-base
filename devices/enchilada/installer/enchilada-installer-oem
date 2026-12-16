@@ -20,7 +20,7 @@
 #   lesestrom-quelle rootfs                       tar.gz of the root file system (backup)
 #   neustart system|bootloader
 # Environment from lisbon-fastboot: FASTBOOT_STAGED, FASTBOOT_STAGED_BYTES, FASTBOOT_UPLOAD, FASTBOOT_ERGEBNIS,
-# FASTBOOT_DIR. Lines on stdout go to the PC as INFO; "FEHLER: <text>" is the failure text.
+# FASTBOOT_DIR. Lines on stdout go to the PC as INFO; "ERROR: <text>" is the failure text.
 # Tests on the PC: ENCHILADA_SYS, ENCHILADA_DEV, ENCHILADA_CMDLINE (file instead of /proc/cmdline), ENCHILADA_MP
 # (directory used as the mounted root file system), ENCHILADA_TEST=1 (no mount, no mke2fs, neustart only logs).
 set -u
@@ -33,7 +33,7 @@ MP=${ENCHILADA_MP:-/mnt/root}
 LABEL=tuxling-root
 # Partitions of a slot that are not firmware: the system of the slot, its boot image and verified-boot data
 KEINE_FIRMWARE="boot dtbo system vbmeta"
-stirb() { echo "FEHLER: $*"; exit 1; }
+stirb() { echo "ERROR: $*"; exit 1; }
 ergebnis() { [ -n "${FASTBOOT_ERGEBNIS:-}" ] && echo "$*" > "$FASTBOOT_ERGEBNIS"; echo "enchilada-installer-oem: $*" >&2; }
 find_part() {
 	for u in "$SYS"/class/block/*/uevent; do
@@ -337,7 +337,7 @@ strom_ziel() {
 			if [ $rc = 0 ]; then
 				ergebnis "$(echo "$out" | sed -n 's/^enchilada-einspielen: installed: /installed: /p' | tail -n 1)"
 			else
-				ergebnis "root file system not installed: $(echo "$out" | sed -n 's/^FEHLER: //p' | tail -n 1)"
+				ergebnis "root file system not installed: $(echo "$out" | sed -n 's/^ERROR: //p' | tail -n 1)"
 			fi
 			exit $rc ;;
 		test)
@@ -395,5 +395,5 @@ case "${1:-}" in
 	strom-ziel) strom_ziel "${2:-}" "${3:-}" ;;
 	lesestrom-quelle) lesestrom_quelle "${2:-}" ;;
 	neustart) neustart "${2:-system}" ;;
-	*) echo "FEHLER: ${1:-}: unknown"; exit 2 ;;
+	*) echo "ERROR: ${1:-}: unknown"; exit 2 ;;
 esac

@@ -7,7 +7,7 @@
 # the partition and its LU (the LU flag would otherwise block all its partitions), checked (nothing else writable),
 # the file written with fsync, buffers flushed, both flags set again and checked, then the written range is read back
 # past the page cache and compared. The rest of the partition stays as it is.
-# Output on stdout; on failure the last line is "FEHLER: <grund>" and the exit code is 1 (2: usage).
+# Output on stdout; on failure the last line is "ERROR: <reason>" and the exit code is 1 (2: usage).
 # Tests on the PC: LISBON_SYS and LISBON_DEV instead of /sys and /dev, blockdev from PATH.
 set -u
 SYS=${LISBON_SYS:-/sys}
@@ -15,7 +15,7 @@ DEV=${LISBON_DEV:-/dev}
 P=${1:-}
 F=${2:-}
 [ -n "$P" ] && [ -n "$F" ] || { echo "lisbon-schreiben <partition> <file>" >&2; exit 2; }
-stirb() { echo "FEHLER: $P: $*"; exit 1; }
+stirb() { echo "ERROR: $P: $*"; exit 1; }
 find_part() {
 	for u in "$SYS"/class/block/*/uevent; do
 		[ "$(sed -n 's/^PARTNAME=//p' "$u")" = "$1" ] && { sed -n 's/^DEVNAME=//p' "$u"; return 0; }

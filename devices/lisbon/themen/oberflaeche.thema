@@ -1,4 +1,4 @@
-BESCHREIBUNG="Oberflaeche: Plasma Mobile ueber Plasma Login (Start: graphical.target)"
+BESCHREIBUNG="Shell: Plasma Mobile through Plasma Login (start: graphical.target)"
 MODULE=""
 LADEN=""
 UNITS="plasmalogin.service"

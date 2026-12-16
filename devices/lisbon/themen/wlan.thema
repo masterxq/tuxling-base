@@ -1,4 +1,4 @@
-BESCHREIBUNG="WLAN (gen4m), an/aus ueber NetworkManager und rfkill"
+BESCHREIBUNG="Wi-Fi (gen4m), on/off through NetworkManager and rfkill"
 # gen4m loads through its device alias; the radio is on while wlan0 is up (runtime PM in the driver).
 # NetworkManager starts wpa_supplicant on demand over D-Bus.
 MODULE="wlan_drv_gen4m_6785"

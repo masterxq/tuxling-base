@@ -1,4 +1,4 @@
-BESCHREIBUNG="Bluetooth (btmtkstp, BlueZ), an/aus ueber rfkill"
+BESCHREIBUNG="Bluetooth (btmtkstp, BlueZ), on/off through rfkill"
 # btmtkstp loads through its device alias; an rfkill block or "Powered: no" switches the BT function of the consys off.
 MODULE="bluetooth btmtkstp rfcomm bnep hidp"
 LADEN=""

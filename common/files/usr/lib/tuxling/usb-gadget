@@ -34,18 +34,18 @@ EOF
 	mv $DROPIN/.adressen.conf $DROPIN/adressen.conf
 	# networkd already running (gadget came after it): load the drop-in
 	if systemctl -q is-active systemd-networkd.service 2>/dev/null; then
-		networkctl reload 2>/dev/null || echo "networkctl reload gescheitert" >&2
+		networkctl reload 2>/dev/null || echo "networkctl reload failed" >&2
 	fi
 }
 
 add_func() {
 	f=$1
-	[ -d $G/functions/$f ] || mkdir $G/functions/$f || { echo "Funktion $f nicht verfuegbar" >&2; return 1; }
+	[ -d $G/functions/$f ] || mkdir $G/functions/$f || { echo "function $f not available" >&2; return 1; }
 	[ -e $G/configs/c.1/$f ] && return 0
 	case $f in
 		rndis.*|ecm.*|ncm.*)
-			echo $HOST_MAC > $G/functions/$f/host_addr || echo "host_addr fuer $f nicht gesetzt" >&2
-			echo $DEV_MAC > $G/functions/$f/dev_addr || echo "dev_addr fuer $f nicht gesetzt" >&2 ;;
+			echo $HOST_MAC > $G/functions/$f/host_addr || echo "host_addr of $f not set" >&2
+			echo $DEV_MAC > $G/functions/$f/dev_addr || echo "dev_addr of $f not set" >&2 ;;
 	esac
 	ln -s $G/functions/$f $G/configs/c.1/
 }
@@ -58,19 +58,19 @@ umbauen() {
 		[ -L "$l" ] || continue
 		f=${l##*/}
 		rm "$l"
-		case $f in rndis.*|ecm.*|ncm.*) rmdir $G/functions/$f || echo "Funktion $f bleibt" >&2 ;; esac
+		case $f in rndis.*|ecm.*|ncm.*) rmdir $G/functions/$f || echo "function $f stays" >&2 ;; esac
 	done
 	echo "$SERIAL" > $G/strings/0x409/serialnumber
 	add_func rndis.usb0
 	for f in acm.usb0 gser.usb0; do [ -d $G/functions/$f ] && { add_func $f; break; }; done
 	echo "$udc" > $G/UDC || return 1
-	echo "Gadget mit Kennung aus der Seriennummer neu an $udc gebunden"
+	echo "gadget bound to $udc again with the identity from the serial number"
 }
 
 start() {
 	netz_konfig
 	[ -d /sys/kernel/config/usb_gadget ] || modprobe -q libcomposite
-	[ -d /sys/kernel/config/usb_gadget ] || { echo "configfs usb_gadget fehlt" >&2; return 1; }
+	[ -d /sys/kernel/config/usb_gadget ] || { echo "configfs usb_gadget missing" >&2; return 1; }
 	if [ -e $G/UDC ] && [ -n "$(cat $G/UDC 2>/dev/null)" ]; then
 		udc=$(cat $G/UDC)
 		mac=""
@@ -78,13 +78,13 @@ start() {
 			[ -L "$l" ] && mac=$(cat $l/dev_addr 2>/dev/null) && break
 		done
 		if [ "$mac" = "$DEV_MAC" ] && [ "$(cat $G/strings/0x409/serialnumber 2>/dev/null)" = "$SERIAL" ]; then
-			echo "Gadget ist schon aktiv ($udc), wird uebernommen"; return 0
+			echo "gadget is active already ($udc), taken over"; return 0
 		fi
 		umbauen "$udc"; return
 	fi
 	UDC=$USB_UDC
 	[ -n "$UDC" ] && [ -e /sys/class/udc/$UDC ] || UDC=$(ls /sys/class/udc 2>/dev/null | head -n1)
-	[ -n "$UDC" ] || { echo "kein USB-Geraetecontroller, nichts zu tun"; return 0; }
+	[ -n "$UDC" ] || { echo "no USB device controller, nothing to do"; return 0; }
 	mkdir -p $G || return 1
 	echo 0x18d1 > $G/idVendor
 	echo 0xd001 > $G/idProduct
@@ -96,7 +96,7 @@ start() {
 	add_func rndis.usb0
 	add_func acm.usb0
 	echo "$UDC" > $G/UDC || return 1
-	echo "Gadget an $UDC gebunden"
+	echo "gadget bound to $UDC"
 }
 
 case "${1:-}" in

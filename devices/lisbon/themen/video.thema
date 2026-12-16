@@ -1,4 +1,4 @@
-BESCHREIBUNG="Video-Decoder, Encoder und MDP-Entkachelung ueber udev"
+BESCHREIBUNG="Video decoder, encoder and MDP detiling through udev"
 # Hardware decoder (V4L2 stateless, output MM21) and encoder (V4L2 stateful) without firmware; both load through their
 # device aliases (docs/video.md). The V4L2/media core is in the theme kamera too: if one of the two is on, it is
 # free. mtk_vcodec_common needs mtk_scp, mtk_scp_ipi and mtk_rpmsg only as symbol dependencies (firmware way

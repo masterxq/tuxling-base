@@ -18,7 +18,7 @@
 #   lesestrom-quelle rootfs                       tar.gz of /mobian (backup)
 #   neustart system|bootloader
 # Environment from lisbon-fastboot: FASTBOOT_STAGED, FASTBOOT_STAGED_BYTES, FASTBOOT_UPLOAD, FASTBOOT_ERGEBNIS.
-# Lines on stdout go to the PC as INFO; "FEHLER: <text>" is the failure text. Tests on the PC: LISBON_SYS,
+# Lines on stdout go to the PC as INFO; "ERROR: <text>" is the failure text. Tests on the PC: LISBON_SYS,
 # LISBON_DEV, LISBON_CMDLINE, LISBON_MP (mount point of the area), LISBON_TEST=1 (neustart only logs, no device
 # mapper).
 set -u
@@ -28,7 +28,7 @@ DEV=${LISBON_DEV:-/dev}
 FIRMWARE="md1img scp sspm spmfw tee dtbo gz audio_dsp cam_vpu1 cam_vpu2 cam_vpu3 logo vbmeta vbmeta_system lk"
 MAXLESEN=268435456
 MP=${LISBON_MP:-/mnt/super}
-stirb() { echo "FEHLER: $*"; exit 1; }
+stirb() { echo "ERROR: $*"; exit 1; }
 ergebnis() { [ -n "${FASTBOOT_ERGEBNIS:-}" ] && echo "$*" > "$FASTBOOT_ERGEBNIS"; echo "lisbon-installer-oem: $*" >&2; }
 find_part() {
 	for u in "$SYS"/class/block/*/uevent; do
@@ -147,7 +147,7 @@ ro_einhaengen() {
 	[ -c "$DEV/mapper/control" ] || insmod /lib/lisbon-dm/dm-mod.ko 2>/dev/null
 	lisbon-lpdm entfernen 2>/dev/null
 	o=$(lisbon-lpdm $BEREICH --ro 2>/dev/null) || return 1
-	g=$(echo "$o" | sed -n 's/^geraet \([^ ]*\) .*/\1/p')
+	g=$(echo "$o" | sed -n 's/^device \([^ ]*\) .*/\1/p')
 	mkdir -p "$1"
 	blkid "$DEV/$g" 2>/dev/null | grep -q 'LABEL="lisbon-root"' && mount -t ext4 -o ro,noload "$DEV/$g" "$1" 2>/dev/null \
 		|| { lisbon-lpdm entfernen; return 1; }
@@ -273,7 +273,7 @@ strom_pruefen() {
 			out=$(lisbon-super anlegen --ja --bei-bedarf 2>&1 < /dev/null); rc=$?
 			echo "$out" >&2
 			if [ $rc != 0 ]; then
-				g=$(echo "$out" | sed -n -e 's/^KEIN-PLATZ: //p' -e 's/^ABWEICHUNG: /Metadaten: /p' -e 's/^lisbon-super: FEHLER: //p' | tail -n 1)
+				g=$(echo "$out" | sed -n -e 's/^NO-SPACE: //p' -e 's/^MISMATCH: /metadata: /p' -e 's/^lisbon-super: ERROR: //p' | tail -n 1)
 				stirb "slot ${SLOT:-?}: root file system area not created: ${g:-lisbon-super anlegen rc=$rc}"
 			fi ;;
 		test) ;;
@@ -287,9 +287,9 @@ strom_ziel() {
 			out=$(lisbon-super einspielen - 2>&1); rc=$?
 			echo "$out" >&2
 			if [ $rc = 0 ]; then
-				ergebnis "$(echo "$out" | sed -n 's/^lisbon-super: eingespielt: /installed: /p' | tail -n 1)"
+				ergebnis "$(echo "$out" | sed -n 's/^lisbon-super: installed: /installed: /p' | tail -n 1)"
 			else
-				ergebnis "slot ${SLOT:-?}: root file system not installed: $(echo "$out" | sed -n 's/^lisbon-super: FEHLER: //p' | tail -n 1)"
+				ergebnis "slot ${SLOT:-?}: root file system not installed: $(echo "$out" | sed -n 's/^lisbon-super: ERROR: //p' | tail -n 1)"
 			fi
 			exit $rc ;;
 		test)
@@ -347,5 +347,5 @@ case "${1:-}" in
 	strom-ziel) strom_ziel "${2:-}" "${3:-}" ;;
 	lesestrom-quelle) lesestrom_quelle "${2:-}" ;;
 	neustart) neustart "${2:-system}" ;;
-	*) echo "FEHLER: ${1:-}: unknown"; exit 2 ;;
+	*) echo "ERROR: ${1:-}: unknown"; exit 2 ;;
 esac

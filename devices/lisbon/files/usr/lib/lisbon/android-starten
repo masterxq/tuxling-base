@@ -7,7 +7,7 @@
 # Dialogs with kdialog.
 UNIT=lisbon-android-starten.service
 LOG=/run/lisbon-android-starten.log
-TITEL="Android starten"
+TITEL="Start Android"
 
 linux=$(sed -n 's/.*androidboot\.slot_suffix=_\([ab]\).*/\1/p' /proc/cmdline)
 case "$linux" in
@@ -17,15 +17,15 @@ case "$linux" in
 esac
 
 kdialog --title "$TITEL" --warningcontinuecancel \
-	"Linux läuft (Slot $linux). Das Telefon startet neu in Android (Slot $android); offene Anwendungen werden beendet.
-Zurück zu Linux: in Android die App „Linux starten“." \
-	--continue-label "Neu starten" --cancel-label "Abbrechen" || exit 0
+	"Linux is running (slot $linux). The phone restarts into Android (slot $android); open applications are closed.
+Back to Linux: in Android the app \"Start Linux\"." \
+	--continue-label "Restart" --cancel-label "Cancel" || exit 0
 
 if aus=$(systemctl start "$UNIT" 2>&1); then
-	kdialog --title "$TITEL" --passivepopup "Slot $android ist aktiv. Das Telefon startet neu …" 10
+	kdialog --title "$TITEL" --passivepopup "Slot $android is active. The phone restarts …" 10
 	exit 0
 fi
 kdialog --title "$TITEL" --detailederror \
-	"Slot $android wurde nicht aktiviert, kein Neustart. Der Bootloader-Stand ist unverändert oder aus der Sicherung herstellbar (Pfad in den Details)." \
+	"Slot $android was not activated, no restart. The state of the bootloader is unchanged or can be restored from the backup (path in the details)." \
 	"$(printf '%s\n\n%s' "$aus" "$(cat "$LOG" 2>/dev/null)")"
 exit 1

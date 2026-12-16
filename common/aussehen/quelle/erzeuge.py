@@ -53,7 +53,7 @@ def maske(cx, cy, w):
 
 
 def bogen(cx, cy, w, h):
-    """Offener Doppelbogen von (cx-w/2, cy) nach (cx+w/2, cy)."""
+    """Open double arc from (cx-w/2, cy) to (cx+w/2, cy)."""
     l, r = cx - w / 2, cx + w / 2
     return (f"M{l:.1f} {cy:.1f} C{l:.1f} {cy-h:.1f} {cx-w*.18:.1f} {cy-h*1.2:.1f} {cx:.1f} {cy-h*.45:.1f} "
             f"C{cx+w*.18:.1f} {cy-h*1.2:.1f} {r:.1f} {cy-h:.1f} {r:.1f} {cy:.1f}")
@@ -259,7 +259,7 @@ def voronoi(pts, x0, y0, x1, y1):
 
 
 def glatt(pts):
-    """Geschlossener Catmull-Rom-Pfad durch pts."""
+    """Closed Catmull-Rom path through pts."""
     n = len(pts)
     d = f"M{pts[0][0]:.1f} {pts[0][1]:.1f}"
     for i in range(n):
@@ -314,7 +314,7 @@ KUB_FARBEN = [
 
 
 def kub_pinguin(x, y, S, f, spiegel=False, dreh=0.0):
-    """Kubistischer Pinguin, Mittelpunkt x,y, Groesse S."""
+    """Cubist penguin, centre x,y, size S."""
     s = S / 120
     st = f'stroke="{DUNKEL}" stroke-width="2.2" stroke-linejoin="round"'
     return f'''<g transform="translate({x:.1f} {y:.1f}) rotate({dreh:.1f}) scale({-s if spiegel else s:.4f} {s:.4f}) translate(-60 -57)">
@@ -352,7 +352,7 @@ def kubismus(W, H):
 
 
 def kolonie_reihen(rnd, W, H):
-    """Pinguinpositionen (x, y, groesse, dreh, spiegel), von hinten nach vorn."""
+    """Penguin positions (x, y, groesse, dreh, spiegel), from back to front."""
     if H > W:
         reihen = [(0.27, 0.36 * W, 4), (0.39, 0.46 * W, 4), (0.53, 0.58 * W, 3), (0.69, 0.72 * W, 3), (0.87, 0.88 * W, 2), (1.0, 1.0 * W, 2)]
     else:

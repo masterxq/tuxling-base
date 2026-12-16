@@ -1,4 +1,4 @@
-BESCHREIBUNG="NetworkManager (verwaltet WLAN und Mobilfunk, nicht das USB-Netz)"
+BESCHREIBUNG="NetworkManager (manages Wi-Fi and mobile network, not the USB network)"
 MODULE=""
 LADEN=""
 UNITS="NetworkManager.service"

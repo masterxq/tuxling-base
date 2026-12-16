@@ -36,9 +36,9 @@ done
 
 if [ -f "$chipone_hal" ]; then
 	echo chipone > "$result"
-	echo "kein FPC-Sensor erkannt, versuche Chipone (Protokoll: /run/lisbon-fpc/ident.log)"
+	echo "no FPC sensor detected, trying Chipone (log: /run/lisbon-fpc/ident.log)"
 	echo "vendor.hw.fps.ident=chipone"
 	exit 0
 fi
-echo "FPC-Sensor nicht erkannt (Protokoll: /run/lisbon-fpc/ident.log)" >&2
+echo "FPC sensor not detected (log: /run/lisbon-fpc/ident.log)" >&2
 exit 1

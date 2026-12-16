@@ -5,6 +5,6 @@
 # of locales-all deletes the created files. The apt hook 80lisbon-locales calls the script after every dpkg run.
 for l in de_DE en_US en_GB; do
 	[ -e /usr/lib/locale/$l.utf8/LC_CTYPE ] && continue
-	localedef --no-archive -i $l -c -f UTF-8 $l.UTF-8 || echo "locales-erzeugen: $l.UTF-8 fehlgeschlagen" >&2
+	localedef --no-archive -i $l -c -f UTF-8 $l.UTF-8 || echo "locales-erzeugen: $l.UTF-8 failed" >&2
 done
 exit 0

@@ -393,7 +393,7 @@ static int at_cmd(const char *cmd, char *ans, size_t anssz, int timeout_ms, int 
 		fclose(f);
 		dev[strcspn(dev, "\r\n")] = '\0';
 	} else if (sim != 1) {
-		snprintf(ans, anssz, "SIM %d: nur im Dual-SIM-Betrieb", sim);
+		snprintf(ans, anssz, "SIM %d: only in dual SIM operation", sim);
 		return -1;
 	}
 	fd = open(dev, O_RDWR | O_NOCTTY | O_NONBLOCK);
@@ -665,7 +665,7 @@ static int mux_setup(void)
 		;
 	if (i == 3) {
 		close(fd);
-		mode_write("einzel keine AT-Antwort auf %s", MUX_TTY);
+		mode_write("einzel no AT answer on %s", MUX_TTY);
 		return 1;
 	}
 
@@ -692,7 +692,7 @@ static int mux_setup(void)
 	unlink(SIMS_NEW_FILE);
 	if (sims_write(SIMS_FILE, sims_cur)) {
 		close(fd);
-		mode_write("einzel %s nicht geschrieben", SIMS_FILE);
+		mode_write("einzel %s not written", SIMS_FILE);
 		return 1;
 	}
 
@@ -701,7 +701,7 @@ static int mux_setup(void)
 	if (write(fd, "AT+CMUX=0,0,5,512\r", 18) != 18) {
 		logm("mux: write AT+CMUX: %s", strerror(errno));
 		close(fd);
-		mode_write("einzel AT+CMUX nicht gesendet");
+		mode_write("einzel AT+CMUX not sent");
 		return 1;
 	}
 	n = 0;
@@ -1349,7 +1349,7 @@ static int cmd_run(int no_ccb)
 	}
 
 	if (access(nvroot, F_OK)) {
-		fprintf(stderr, "lisbon-mdinit: %s fehlt (zuerst lisbon-modem-nvcopy)\n", nvroot);
+		fprintf(stderr, "lisbon-mdinit: %s missing (run lisbon-modem-nvcopy first)\n", nvroot);
 		return 2;
 	}
 	mon_fd = open("/dev/ccci_monitor", O_RDWR);
@@ -1529,7 +1529,7 @@ static int cmd_run(int no_ccb)
 				if (fd >= 0)
 					close(fd);
 				mux_broken = 1;
-				mode_write("einzel Multiplexer gescheitert, ab dem naechsten Start");
+				mode_write("einzel multiplexer failed, from the next start on");
 				shutdown_modem("multiplexer set-up failed");
 				return 5;
 			}
@@ -1630,12 +1630,12 @@ int main(int argc, char **argv)
 		}
 
 		if (sim_or_call_cmd(argv[2])) {
-			fprintf(stderr, "lisbon-mdinit: '%s' ist gesperrt (Anruf, PIN/PUK, SIM-Schreiben)\n",
+			fprintf(stderr, "lisbon-mdinit: '%s' is blocked (call, PIN/PUK, writing the SIM)\n",
 				argv[2]);
 			return 2;
 		}
 		if (radio_cmd(argv[2]) && access(radio_allow, F_OK)) {
-			fprintf(stderr, "lisbon-mdinit: '%s' schaltet den Funk ein: gesperrt ohne %s\n",
+			fprintf(stderr, "lisbon-mdinit: '%s' switches the radio on: blocked without %s\n",
 				argv[2], radio_allow);
 			return 2;
 		}
@@ -1651,6 +1651,6 @@ int main(int argc, char **argv)
 		printf("%s\n", st < 0 ? "NO_DRIVER" : state_name(st));
 		return st < 0 ? 1 : 0;
 	}
-	fprintf(stderr, "Aufruf: %s run [-n] | at '<AT-Befehl>' [s] [sim] | state\n", argv[0]);
+	fprintf(stderr, "usage: %s run [-n] | at '<AT command>' [s] [sim] | state\n", argv[0]);
 	return 2;
 }

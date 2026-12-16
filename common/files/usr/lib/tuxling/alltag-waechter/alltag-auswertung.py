@@ -13,15 +13,15 @@ import os
 import time
 
 CLASSES = [
-    ("reset", "Resets und Hänger"),
-    ("absturz", "Abstürze (Programme, Kernel)"),
-    ("wach", "Wachbleiben ohne benannten Grund"),
-    ("abbruch", "Abgebrochener Schlaf"),
-    ("anzeige", "Anzeige an ohne Nutzer-/Anrufgrund"),
-    ("weckart", "Weckart unbekannt oder falsch"),
-    ("ausfall", "Ausfall nach dem Aufwachen"),
-    ("akku", "Ladezustand und Akkuanzeige"),
-    ("fehler", "Fehlermeldungen (nur Hinweis)"),
+    ("reset", "resets and hangs"),
+    ("absturz", "crashes (programs, kernel)"),
+    ("wach", "staying awake without a named reason"),
+    ("abbruch", "aborted sleep"),
+    ("anzeige", "display on without a user or call reason"),
+    ("weckart", "kind of wake-up unknown or wrong"),
+    ("ausfall", "failure after waking up"),
+    ("akku", "charge level and battery gauge"),
+    ("fehler", "error messages (hint only)"),
 ]
 MIN_HOURS = 4
 
@@ -69,11 +69,11 @@ def main():
     allstarts = [e for e in load(a.data, "events.jsonl") if e["klasse"] == "info" and e["text"] == "start"]
 
     if not events and not hours:
-        print("keine Daten in", a.data)
+        print("no data in", a.data)
         return 2
     first = min([e["t"] for e in events] + [max(hour_start(h["stunde"]), since) for h in hours])
     span = (now - first) / 3600
-    print("Alltagswächter: %s .. %s (%.1f h), Starts des Wächters: %d" % (
+    print("everyday watch: %s .. %s (%.1f h), starts of the watch: %d" % (
         time.strftime("%d.%m. %H:%M", time.localtime(first)), time.strftime("%d.%m. %H:%M", time.localtime(now)),
         span, len(starts)))
     last = (starts or allstarts or [None])[-1]
@@ -105,25 +105,25 @@ def main():
     kabel = sum(h.get("kabel_s", 0) for h in hours)
     disp = sum(h.get("anzeige_an_s", 0) for h in hours)
     uah = sum(h["uAh_schlaf"] for h in hours)
-    print("Schlaf: %d Zyklen, %.0f %% der Zeit im Schlaf, %.0f Wecken/h; Anzeige an %.0f %%, Kabel %.0f %% der Wachzeit"
+    print("sleep: %d cycles, %.0f %% of the time asleep, %.0f wake-ups/h; display on %.0f %%, cable %.0f %% of the time awake"
           % (z, 100 * sleep_s / obs_s, z / (obs_s / 3600), 100 * disp / max(1, obs_s - sleep_s),
              100 * kabel / max(1, obs_s - sleep_s)))
     if ktyp:
         print("  Weckart (Kernel):", ", ".join("%s %d" % kv for kv in sorted(ktyp.items(), key=lambda x: -x[1])))
-        print("  PowerDevil nach dem Wecken:", ", ".join("%s %d" % kv for kv in sorted(pd.items(), key=lambda x: -x[1])))
+        print("  PowerDevil after the wake-up:", ", ".join("%s %d" % kv for kv in sorted(pd.items(), key=lambda x: -x[1])))
     if sleep_s > 0 and uah:
-        print("  Schlafstrom (Gauge): %.1f mA im Mittel" % (-uah * 3.6 / sleep_s))
+        print("  sleep current (gauge): %.1f mA on average" % (-uah * 3.6 / sleep_s))
     if aktiv:
-        print("  Weckquellen aktiv beim Einschlafen:", ", ".join(
+        print("  wake-up sources active when falling asleep:", ", ".join(
             "%s %d (%.0f %%)" % (k, v, 100 * v / max(1, z)) for k, v in sorted(aktiv.items(), key=lambda x: -x[1])[:6]))
     if quellen:
-        print("  Weckquellen aktive Zeit (s, davon im Übergang):", ", ".join(
+        print("  wake-up sources active time (s, of which in the transition):", ", ".join(
             "%s %.0f/%.0f" % (k, v[1] / 1000, v[3] / 1000)
             for k, v in sorted(quellen.items(), key=lambda x: -x[1][1])[:6]))
     if samples:
         s0, s1 = samples[0], samples[-1]
-        print("  Akku: %d %% (%s) -> %d %% (%s), Kabel %s" % (s0["cap"], s0["status"], s1["cap"], s1["status"],
-                                                            "an" if s1.get("kabel") else "aus"))
+        print("  battery: %d %% (%s) -> %d %% (%s), cable %s" % (s0["cap"], s0["status"], s1["cap"], s1["status"],
+                                                            "on" if s1.get("kabel") else "off"))
 
     print()
     verdict = []
@@ -135,12 +135,12 @@ def main():
         for e in hint:
             hint_n[e["text"]] = max(hint_n.get(e["text"], 0), e.get("n", 1))
         if err:
-            mark = "FEHLER "
+            mark = "ERROR  "
             if cls != "fehler":
                 verdict.append("%s %d" % (title, len(err)))
             ex = err[0]
         elif hint:
-            mark = "HINWEIS"
+            mark = "HINT   "
             ex = hint[0]
         else:
             mark = "OK     "
@@ -164,13 +164,13 @@ def main():
                                               json.dumps(keep, ensure_ascii=False) if keep else ""))
     print()
     if span < MIN_HOURS:
-        print("Urteil: zu kurz beobachtet (%.1f h < %d h)%s" % (span, MIN_HOURS,
-                                                               "; Fehler: " + ", ".join(verdict) if verdict else ""))
+        print("verdict: observed too briefly (%.1f h < %d h)%s" % (span, MIN_HOURS,
+                                                               "; errors: " + ", ".join(verdict) if verdict else ""))
         return 1
     if verdict:
-        print("Urteil: NICHT alltagstauglich (" + ", ".join(verdict) + ")")
+        print("verdict: NOT fit for everyday use (" + ", ".join(verdict) + ")")
         return 1
-    print("Urteil: alltagstauglich (%.1f h ohne Fehler)" % span)
+    print("verdict: fit for everyday use (%.1f h without errors)" % span)
     return 0
 
 

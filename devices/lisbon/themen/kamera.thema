@@ -1,4 +1,4 @@
-BESCHREIBUNG="Kamera (seninf, CAMSV, CSI-PHY, Sensoren, Hardware-ISP DIP): Module ueber udev, libcamera mit Handler mtkisp50"
+BESCHREIBUNG="Camera (seninf, CAMSV, CSI PHY, sensors, hardware ISP DIP): modules through udev, libcamera with the mtkisp50 handler"
 # Everything through udev: chains of the four cameras (sensors, CSI PHY, seninf, CAMSV), hardware ISP (DIP, mtk_dip_mt6785
 # with v4l2_isp and videobuf2_vmalloc), multi-frame blender (MFB, mtk_mfb_mt6785) and hardware JPEG encoder (mtk_jpeg
 # with mtk_jpeg_enc_hw/_dec_hw and v4l2_mem2mem, node mtk-jpeg-enc) load through their device aliases (docs/kamera.md,

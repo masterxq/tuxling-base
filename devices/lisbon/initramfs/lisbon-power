@@ -32,7 +32,7 @@ iio_dump() {
 		for r in $d/in_*_raw $d/in_*_input; do
 			[ -e "$r" ] || continue
 			b=${r%_raw}; b=${b%_input}; n=${b##*/}
-			raw=$(cat $r 2>/dev/null) || { echo "    $n: FEHLER"; continue; }
+			raw=$(cat $r 2>/dev/null) || { echo "    $n: ERROR"; continue; }
 			sc=$(cat ${b}_scale 2>/dev/null); [ -n "$sc" ] || sc=$(cat ${b%_*}_scale 2>/dev/null)
 			of=$(cat ${b}_offset 2>/dev/null)
 			lb=$(cat ${b}_label 2>/dev/null)
@@ -45,16 +45,16 @@ decode_chg() {
 	c1=$(reg 311); c2=$(reg 312); c3=$(reg 313); c4=$(reg 314); c6=$(reg 316); c7=$(reg 317)
 	c8=$(reg 318); c9=$(reg 319); c12=$(reg 31c); c13=$(reg 31d); dt=$(reg 322); us=$(reg 327)
 	st=$(reg 34a); c19=$(reg 361); fod=$(reg 3e7); info=$(reg 300)
-	[ -n "$c4" ] || { echo "  MT6360-Register nicht lesbar"; return; }
+	[ -n "$c4" ] || { echo "  MT6360 registers not readable"; return; }
 	awk -v c1=$c1 -v c2=$c2 -v c3=$c3 -v c4=$c4 -v c6=$c6 -v c7=$c7 -v c8=$c8 -v c9=$c9 \
 	    -v c12=$c12 -v c13=$c13 -v dt=$dt -v us=$us -v st=$st -v c19=$c19 -v fod=$fod -v info=$info '
 	function h(x,   i, c, v) { v = 0; x = tolower(x); for (i = 1; i <= length(x); i++) { c = index("0123456789abcdef", substr(x, i, 1)); if (c == 0) return v; v = v * 16 + c - 1 } return v }
 	function bit(x, b) { return int(h(x) / 2^b) % 2 }
 	function fld(x, s, m) { return int(h(x) / 2^s) % (m + 1) }
 	BEGIN {
-		split("bereit laedt fertig FEHLER", cs, " ")
+		split("ready charging done ERROR", cs, " ")
 		split("5,5V 6,5V 11V 14,5V", ov, " ")
-		split("keine-VBUS laeuft SDP SDP-NSTD DCP CDP BC12-aus res", ut, " ")
+		split("no-VBUS running SDP SDP-NSTD DCP CDP BC12-off res", ut, " ")
 		split("4 6 8 10 12 14 16 20", wt, " ")
 		printf "  DEV_INFO=%s CTRL1=%s CTRL2=%s CTRL12=%s CTRL13=%s CHG_STAT=%s FOD_STAT=%s\n", info, c1, c2, c12, c13, st, fod
 		printf "  VBUS da (CHRDET_EXT)=%d  Status=%s  CHG_EN=%d  TE_EN=%d  IINLMTSEL=%d  FSLP=%d HZ=%d OTG=%d\n", \
@@ -62,7 +62,7 @@ decode_chg() {
 		printf "  CV=%d mV  ICHG=%d mA  AICR=%d mA  MIVR=%d mV  IEOC=%d mA  IPREC=%d mA  VINOVP=%s\n", \
 			3900 + fld(c4,1,127)*10, 100 + fld(c7,2,63)*100, 100 + fld(c3,2,63)*50, 3900 + fld(c6,1,127)*100, \
 			100 + fld(c9,4,15)*50, 100 + fld(c8,0,15)*50, ov[fld(c19,5,3)+1]
-		printf "  Sicherheitstimer TMR_EN=%d (%s h)  Lader-Watchdog WDT_EN=%d  BC1.2 USBCHGEN=%d Typ=%s\n", \
+		printf "  safety timer TMR_EN=%d (%s h)  charger watchdog WDT_EN=%d  BC1.2 USBCHGEN=%d type=%s\n", \
 			bit(c12,1), wt[fld(c12,5,7)+1], bit(c13,7), bit(dt,7), ut[fld(us,4,7)+1]
 	}'
 }
@@ -89,9 +89,9 @@ echo "=== thermal"
 for z in /sys/class/thermal/thermal_zone*; do
 	[ -e "$z" ] && echo "  $(cat $z/type) $(cat $z/temp 2>/dev/null) mC"
 done
-echo "=== iio (raw*scale; MT6359: mV, MT6360: uV/uA laut Treiber, NTC: mC)"
+echo "=== iio (raw*scale; MT6359: mV, MT6360: uV/uA according to the driver, NTC: mC)"
 iio_dump
-echo "=== MT6360 Lader (regmap ${RF:-fehlt})"
+echo "=== MT6360 charger (regmap ${RF:-missing})"
 [ -n "$RF" ] && decode_chg
 echo "=== /chosen mmi,battid: $(tr -d '\0' < /proc/device-tree/chosen/mmi,battid 2>/dev/null || echo -)"
 if [ "$MODE" = -r ] && [ -n "$RF" ]; then

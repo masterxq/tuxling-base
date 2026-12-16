@@ -92,7 +92,7 @@ struct table {
 
 static int fail(const char *m, const char *what)
 {
-	printf("FEHLER: %s: %s\n", what, m);
+	printf("ERROR: %s: %s\n", what, m);
 	return -1;
 }
 
@@ -225,7 +225,7 @@ int main(int argc, char **argv)
 		write_mode = 1;
 		want = strtoull(argv[i + 1], &end, 10);
 		if (*end || !want) {
-			printf("FEHLER: invalid size %s\n", argv[i + 1]);
+			printf("ERROR: invalid size %s\n", argv[i + 1]);
 			return 2;
 		}
 	} else {
@@ -234,14 +234,14 @@ int main(int argc, char **argv)
 	}
 	if (!dev) {
 		if (find_lu(lu, sizeof(lu))) {
-			printf("FEHLER: no partition userdata\n");
+			printf("ERROR: no partition userdata\n");
 			return 1;
 		}
 		dev = lu;
 	}
 	fd = open(dev, write_mode ? O_RDWR | O_SYNC : O_RDONLY);
 	if (fd < 0 || fstat(fd, &st)) {
-		printf("FEHLER: %s: %s\n", dev, strerror(errno));
+		printf("ERROR: %s: %s\n", dev, strerror(errno));
 		return 1;
 	}
 	if (S_ISBLK(st.st_mode)) {
@@ -250,7 +250,7 @@ int main(int argc, char **argv)
 		isblk = 1;
 		uint64_t bytes;
 		if (ioctl(fd, BLKSSZGET, &s) || ioctl(fd, BLKGETSIZE64, &bytes)) {
-			printf("FEHLER: %s: size unknown\n", dev);
+			printf("ERROR: %s: size unknown\n", dev);
 			return 1;
 		}
 		bs = (uint64_t)s;
@@ -260,33 +260,33 @@ int main(int argc, char **argv)
 		lbas = (uint64_t)st.st_size / bs;
 	}
 	if (bs < 512 || bs > 65536 || lbas < 64) {
-		printf("FEHLER: %s: invalid block size %llu\n", dev, (unsigned long long)bs);
+		printf("ERROR: %s: invalid block size %llu\n", dev, (unsigned long long)bs);
 		return 1;
 	}
-	if (load(1, &p, "primaere GPT"))
+	if (load(1, &p, "primary GPT"))
 		return 1;
 	if (p.alt != lbas - 1) {
-		printf("FEHLER: backup copy not at the end of the LU (alternate %llu, last %llu)\n",
+		printf("ERROR: backup copy not at the end of the LU (alternate %llu, last %llu)\n",
 		       (unsigned long long)p.alt, (unsigned long long)(lbas - 1));
 		return 1;
 	}
 	if (load(p.alt, &b, "Sicherungs-GPT"))
 		return 1;
 	if (b.alt != 1 || b.num != p.num || b.esize != p.esize || memcmp(p.ent, b.ent, (size_t)p.num * p.esize)) {
-		printf("FEHLER: primary and backup GPT differ\n");
+		printf("ERROR: primary and backup GPT differ\n");
 		return 1;
 	}
 	for (uint32_t k = 0; k < p.num; k++) {
 		if (name_is(p.ent + k * p.esize, "userdata")) {
 			if (ud >= 0) {
-				printf("FEHLER: userdata twice\n");
+				printf("ERROR: userdata twice\n");
 				return 1;
 			}
 			ud = (int)k;
 		}
 	}
 	if (ud < 0) {
-		printf("FEHLER: no entry userdata\n");
+		printf("ERROR: no entry userdata\n");
 		return 1;
 	}
 	ud_start = le64(p.ent + (size_t)ud * p.esize + ENT_START);
@@ -302,7 +302,7 @@ int main(int argc, char **argv)
 		}
 	}
 	if (next < 0 || ud_end >= next_start) {
-		printf("FEHLER: no partition behind userdata, or an overlap\n");
+		printf("ERROR: no partition behind userdata, or an overlap\n");
 		return 1;
 	}
 	name_of(p.ent + (size_t)next * p.esize, nn);
@@ -316,13 +316,13 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (want % bs || want % 4096 || want < MIN_USERDATA) {
-		printf("FEHLER: %llu bytes: multiple of %llu and 4096, at least 1 GiB\n", (unsigned long long)want,
+		printf("ERROR: %llu bytes: multiple of %llu and 4096, at least 1 GiB\n", (unsigned long long)want,
 		       (unsigned long long)bs);
 		return 1;
 	}
 	new_end = ud_start + want / bs - 1;
 	if (new_end >= next_start) {
-		printf("FEHLER: userdata of %llu bytes reaches into %s\n", (unsigned long long)want, nn);
+		printf("ERROR: userdata of %llu bytes reaches into %s\n", (unsigned long long)want, nn);
 		return 1;
 	}
 	if (new_end == ud_end) {
@@ -351,12 +351,12 @@ int main(int argc, char **argv)
 			if (!chk || pwrite(fd, w[k].d, bs, (off_t)(w[k].lba * bs)) != (ssize_t)bs || fsync(fd) ||
 			    (isblk && ioctl(fd, BLKFLSBUF, 0)) ||
 			    rd(w[k].lba, chk, bs) || memcmp(chk, w[k].d, bs)) {
-				printf("FEHLER: block %llu (%s) not written or check failed\n",
-				       (unsigned long long)w[k].lba, t ? "primaer" : "Sicherung");
+				printf("ERROR: block %llu (%s) not written or check failed\n",
+				       (unsigned long long)w[k].lba, t ? "primary" : "backup");
 				return 3;
 			}
 			printf("written: block %llu (%s %s)\n", (unsigned long long)w[k].lba,
-			       t ? "primaer" : "Sicherung", k ? "Kopf" : "Eintraege");
+			       t ? "primary" : "backup", k ? "header" : "entries");
 		}
 		free(chk);
 	}

@@ -1,4 +1,4 @@
-BESCHREIBUNG="Anzeige ueber mediatek-drm (MT6382-Bruecke), Helligkeit, Touch"
+BESCHREIBUNG="Display through mediatek-drm (MT6382 bridge), brightness, touch"
 MODULE=""
 LADEN=""
 UNITS="lisbon-anzeige.service"

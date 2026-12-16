@@ -1,4 +1,4 @@
-BESCHREIBUNG="Ton (MT6785-AFE, MT6359, AW88258): Module ueber udev, UCM mt6785_mt6359, PipeWire/WirePlumber in der Sitzung"
+BESCHREIBUNG="Audio (MT6785 AFE, MT6359, AW88258): modules through udev, UCM mt6785_mt6359, PipeWire/WirePlumber in the session"
 MODULE="clk_mt6785_aud snd_soc_mt6785_afe mt6785_mt6359 snd_soc_mt6359 mt6359_accdet snd_soc_aw88258 snd_soc_mtk_common mt6785_adsp"
 LADEN=""
 UNITS="ccci-speech.service"

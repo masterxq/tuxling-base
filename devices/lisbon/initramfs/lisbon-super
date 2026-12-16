@@ -45,7 +45,7 @@ ERHALT_PFADE="etc/machine-id etc/hostname etc/lisbon/profil etc/lisbon/modem-sim
 	etc/libcamera/ipa/mtkisp50 var/lib/NetworkManager/NetworkManager.state var/lib/systemd/rfkill var/lib/bluetooth
 	var/lib/fprint var/lib/lisbon-fpc var/lib/vigil"
 melde() { echo "lisbon-super: $*"; echo "LISBON-ML lisbon-super $*" > /dev/kmsg 2>/dev/null; echo "LISBON-ML lisbon-super $*" >> /tmp/init.log 2>/dev/null; }
-stirb() { melde "FEHLER: $*"; exit 1; }
+stirb() { melde "ERROR: $*"; exit 1; }
 find_part() {
 	for u in /sys/class/block/*/uevent; do
 		[ "$(sed -n 's/^PARTNAME=//p' "$u")" = "$1" ] && { sed -n 's/^DEVNAME=//p' "$u"; return 0; }
@@ -58,21 +58,21 @@ SLOT="" SUP=""
 o=$(lisbon-lpdm hinter-userdata pruefen 2>&1); rc=$?
 case $rc in
 	0)
-		ORT=hinter-userdata; BEREICH="hinter-userdata abbilden"; ORTTEXT="Bereich hinter userdata" ;;
+		ORT=hinter-userdata; BEREICH="hinter-userdata abbilden"; ORTTEXT="area behind userdata" ;;
 	4)
-		SUP=$(find_part super) || stirb "keine Partition super"
-		SLOT=$(lisbon-slot) || stirb "keine Slot-Endung von lk (androidboot.slot_suffix=_a|_b fehlt in /proc/cmdline): nichts abgebildet"
-		ORT=super; BEREICH="abbilden /dev/$SUP $SLOT"; ORTTEXT="Bereich von Slot $SLOT in super" ;;
+		SUP=$(find_part super) || stirb "no partition super"
+		SLOT=$(lisbon-slot) || stirb "no slot suffix from lk (androidboot.slot_suffix=_a|_b missing in /proc/cmdline): nothing mapped"
+		ORT=super; BEREICH="abbilden /dev/$SUP $SLOT"; ORTTEXT="area of slot $SLOT in super" ;;
 	*)
-		echo "$o"; stirb "Partitionstabelle: Bereich hinter userdata weicht ab (rc=$rc), nichts abgebildet: $(echo "$o" | tail -n 1)" ;;
+		echo "$o"; stirb "partition table: the area behind userdata differs (rc=$rc), nothing mapped: $(echo "$o" | tail -n 1)" ;;
 esac
 DEV=""
-geraet() { DEV=$(lisbon-lpdm tabelle 2>/dev/null | sed -n 's/^dm [^ ]*: .* Geraet \([0-9]*:[0-9]*\)$/\1/p'); [ -n "$DEV" ] && DEV=/dev/$(basename "$(readlink -f /sys/dev/block/$DEV)"); }
+geraet() { DEV=$(lisbon-lpdm tabelle 2>/dev/null | sed -n 's/^dm [^ ]*: .* device \([0-9]*:[0-9]*\)$/\1/p'); [ -n "$DEV" ] && DEV=/dev/$(basename "$(readlink -f /sys/dev/block/$DEV)"); }
 aushaengen() {
 	geraet
 	[ -n "$DEV" ] || return 0
 	for m in $MP /mnt/root; do
-		grep -q "^$DEV $m " /proc/mounts && { umount $m || stirb "$m laesst sich nicht aushaengen"; }
+		grep -q "^$DEV $m " /proc/mounts && { umount $m || stirb "cannot unmount $m"; }
 	done
 	return 0
 }
@@ -80,64 +80,64 @@ aushaengen() {
 abbilden() {
 	aushaengen
 	lisbon-lpdm entfernen 2>/dev/null
-	[ -c /dev/mapper/control ] || insmod /lib/lisbon-dm/dm-mod.ko || stirb "device-mapper (dm-mod) laesst sich nicht laden"
+	[ -c /dev/mapper/control ] || insmod /lib/lisbon-dm/dm-mod.ko || stirb "cannot load the device-mapper (dm-mod)"
 	if [ "$1" = ro ]; then o=$(lisbon-lpdm $BEREICH --ro); else o=$(lisbon-lpdm $BEREICH); fi || {
-		echo "$o"; stirb "$ORTTEXT nicht abgebildet (kein Platz, Tabelle oder Metadaten weichen ab oder dm scheitert), nichts geschrieben"; }
-	DEV=/dev/$(echo "$o" | sed -n 's/^geraet \([^ ]*\) .*/\1/p')
-	melde "abgebildet ($ORTTEXT): $(echo $o)"
+		echo "$o"; stirb "$ORTTEXT not mapped (no room, table or metadata differ, or dm fails), nothing written"; }
+	DEV=/dev/$(echo "$o" | sed -n 's/^device \([^ ]*\) .*/\1/p')
+	melde "mapped ($ORTTEXT): $(echo $o)"
 	# cross-check: no block device except the dm device is writable
 	rw=$(for b in /sys/class/block/*; do d=${b##*/}; case "$d" in loop*|ram*|zram*) continue ;; esac; [ "$(cat $b/ro)" = 0 ] && echo $d; done | tr '\n' ' ')
-	if [ "$1" = rw ] && [ "$rw" != "${DEV#/dev/} " ]; then lisbon-lpdm entfernen; stirb "unerwartet schreibbar: $rw"; fi
-	if [ "$1" = ro ] && [ -n "$rw" ]; then lisbon-lpdm entfernen; stirb "unerwartet schreibbar: $rw"; fi
+	if [ "$1" = rw ] && [ "$rw" != "${DEV#/dev/} " ]; then lisbon-lpdm entfernen; stirb "unexpectedly writable: $rw"; fi
+	if [ "$1" = ro ] && [ -n "$rw" ]; then lisbon-lpdm entfernen; stirb "unexpectedly writable: $rw"; fi
 }
 ist_rootfs() { blkid "$DEV" 2>/dev/null | grep -q 'TYPE="ext4"' && blkid "$DEV" | grep -q 'LABEL="lisbon-root"'; }
 rw_einhaengen() {
 	abbilden rw
-	ist_rootfs || { abbilden ro; stirb "kein ext4 mit Label lisbon-root im Bereich (erst: lisbon-super anlegen --ja)"; }
-	if [ -x /bin/e2fsck ]; then e2fsck -p "$DEV"; [ $? -lt 4 ] || { abbilden ro; stirb "e2fsck meldet Fehler (von Hand: e2fsck -f $DEV nach lisbon-super einhaengen)"; }; fi
+	ist_rootfs || { abbilden ro; stirb "no ext4 with the label lisbon-root in the area (first: lisbon-super anlegen --ja)"; }
+	if [ -x /bin/e2fsck ]; then e2fsck -p "$DEV"; [ $? -lt 4 ] || { abbilden ro; stirb "e2fsck reports errors (by hand: e2fsck -f $DEV after lisbon-super einhaengen)"; }; fi
 	mkdir -p $MP
-	mount -t ext4 -o rw,noatime "$DEV" $MP || { abbilden ro; stirb "rw-Einhaengen gescheitert"; }
+	mount -t ext4 -o rw,noatime "$DEV" $MP || { abbilden ro; stirb "mounting rw failed"; }
 }
 fertig() {
 	sync
 	umount $MP 2>/dev/null
 	abbilden ro
-	melde "fertig, Bereich wieder nur lesend ($DEV)"
+	melde "done, area read-only again ($DEV)"
 }
-platz() { df -m $MP | awk 'NR == 2 {print $4 " MiB frei von " $2 " MiB"}'; }
+platz() { df -m $MP | awk 'NR == 2 {print $4 " MiB free of " $2 " MiB"}'; }
 
 status() {
-	echo "Ort: $ORTTEXT"
+	echo "place: $ORTTEXT"
 	if [ $ORT = super ]; then lisbon-lpdm pruefen /dev/$SUP $SLOT; else lisbon-lpdm hinter-userdata pruefen; fi; rc=$?
-	[ $rc = 0 ] || { echo "$ORTTEXT nicht nutzbar (rc=$rc): nichts abgebildet"; return $rc; }
-	lisbon-lpdm tabelle || echo "nicht abgebildet"
+	[ $rc = 0 ] || { echo "$ORTTEXT not usable (rc=$rc): nothing mapped"; return $rc; }
+	lisbon-lpdm tabelle || echo "not mapped"
 	geraet
 	[ -n "$DEV" ] || return 0
-	echo "Geraet $DEV ro=$(cat /sys/class/block/${DEV#/dev/}/ro)$([ $ORT = super ] && echo ", super $SUP ro=$(cat /sys/class/block/$SUP/ro)")"
-	blkid "$DEV" || echo "kein Dateisystem"
+	echo "device $DEV ro=$(cat /sys/class/block/${DEV#/dev/}/ro)$([ $ORT = super ] && echo ", super $SUP ro=$(cat /sys/class/block/$SUP/ro)")"
+	blkid "$DEV" || echo "no file system"
 	if grep -q "^$DEV " /proc/mounts; then
 		m=$(awk -v d="$DEV" '$1 == d {print $2; exit}' /proc/mounts)
-		echo "eingehaengt: $m ($(df -m "$m" | awk 'NR == 2 {print $4 " MiB frei von " $2 " MiB"}'))"
+		echo "mounted: $m ($(df -m "$m" | awk 'NR == 2 {print $4 " MiB free of " $2 " MiB"}'))"
 		echo "Mobian: $(tr '\n' ' ' < "$m/mobian/etc/lisbon-rootfs" 2>/dev/null || echo -)"
 	fi
 }
 
 anlegen() {
-	[ "${1:-}" = --ja ] || { echo "lisbon-super anlegen --ja: legt im $ORTTEXT ein neues ext4 an; alles dort geht verloren"; exit 2; }
+	[ "${1:-}" = --ja ] || { echo "lisbon-super anlegen --ja: creates a new ext4 in the $ORTTEXT; everything there is lost"; exit 2; }
 	if [ "${2:-}" = --bei-bedarf ]; then
 		abbilden ro
-		if ist_rootfs; then melde "Rootfs-Bereich vorhanden ($(blkid "$DEV")), nichts angelegt"; return 0; fi
+		if ist_rootfs; then melde "rootfs area present ($(blkid "$DEV")), nothing created"; return 0; fi
 	fi
 	abbilden rw
 	if blkid "$DEV" 2>/dev/null | grep -q 'TYPE="ext4"' && [ "${2:-}" != --ueberschreiben ] && [ "${2:-}" != --bei-bedarf ]; then
-		abbilden ro; stirb "im Bereich liegt schon ein ext4 ($(blkid "$DEV")); neu anlegen nur mit: lisbon-super anlegen --ja --ueberschreiben"
+		abbilden ro; stirb "the area holds an ext4 already ($(blkid "$DEV")); creating anew only with: lisbon-super anlegen --ja --ueberschreiben"
 	fi
-	[ -x /bin/mke2fs ] || { abbilden ro; stirb "mke2fs fehlt im initramfs (build/e2fsprogs.sh, dann Boot-Images neu bauen)"; }
+	[ -x /bin/mke2fs ] || { abbilden ro; stirb "mke2fs missing in the initramfs"; }
 	# 4 KiB blocks, 64 MiB journal, no reserve for root (one user, the system itself is root), default inode density
-	mke2fs -q -F -t ext4 -L lisbon-root -m 0 -J size=64 "$DEV" || { abbilden ro; stirb "mke2fs gescheitert"; }
+	mke2fs -q -F -t ext4 -L lisbon-root -m 0 -J size=64 "$DEV" || { abbilden ro; stirb "mke2fs failed"; }
 	mkdir -p $MP
-	mount -t ext4 -o rw,noatime "$DEV" $MP || { abbilden ro; stirb "neues Dateisystem laesst sich nicht einhaengen"; }
-	melde "angelegt: $(blkid "$DEV"), $(platz)"
+	mount -t ext4 -o rw,noatime "$DEV" $MP || { abbilden ro; stirb "cannot mount the new file system"; }
+	melde "created: $(blkid "$DEV"), $(platz)"
 	fertig
 }
 
@@ -145,9 +145,9 @@ einspielen() {
 	SRC=${1:-}
 	[ -n "$SRC" ] || { sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 	if [ "$SRC" != - ]; then
-		[ -f "$SRC" ] || stirb "$SRC fehlt"
+		[ -f "$SRC" ] || stirb "$SRC missing"
 		if [ -n "${2:-}" ]; then
-			[ "$(sha256sum "$SRC" | cut -d' ' -f1)" = "$2" ] || stirb "Pruefsumme von $SRC passt nicht"
+			[ "$(sha256sum "$SRC" | cut -d' ' -f1)" = "$2" ] || stirb "checksum of $SRC does not match"
 		fi
 	fi
 	rw_einhaengen
@@ -156,26 +156,26 @@ einspielen() {
 	# system (mv), delete the old system, then unpack. If unpacking fails, $ERHALT stays
 	# and another call takes the data from there.
 	if [ -d $Z ]; then
-		[ -d $K ] && { umount $MP; abbilden ro; stirb "$ERHALT und /mobian gleichzeitig vorhanden: von Hand klaeren (lisbon-super einhaengen)"; }
+		[ -d $K ] && { umount $MP; abbilden ro; stirb "$ERHALT and /mobian both present: sort out by hand (lisbon-super einhaengen)"; }
 		mkdir -p $K/etc/ssh
 		for d in home root; do [ -d $Z/$d ] && mv $Z/$d $K/$d; done
 		cp -a $Z/etc/ssh/ssh_host_* $K/etc/ssh/ 2>/dev/null
 		for p in $ERHALT_PFADE; do
 			[ -d $Z/$p ] || [ -s $Z/$p ] || continue
 			mkdir -p $K/${p%/*}
-			cp -a $Z/$p $K/$p || { umount $MP; abbilden ro; stirb "/$p laesst sich nicht nach /$ERHALT sichern; nichts geloescht, /home und /root liegen schon in /$ERHALT: von Hand klaeren (lisbon-super einhaengen)"; }
+			cp -a $Z/$p $K/$p || { umount $MP; abbilden ro; stirb "cannot save /$p to /$ERHALT; nothing deleted, /home and /root are in /$ERHALT already: sort out by hand (lisbon-super einhaengen)"; }
 		done
-		melde "Benutzerdaten nach /$ERHALT, loesche das alte /mobian ($(tr '\n' ' ' < $Z/etc/lisbon-rootfs 2>/dev/null))"
+		melde "user data to /$ERHALT, deleting the old /mobian ($(tr '\n' ' ' < $Z/etc/lisbon-rootfs 2>/dev/null))"
 		rm -rf $Z
 	fi
 	rm -rf $N; mkdir $N
-	melde "packe aus nach /mobian.neu ($(platz)) ..."
+	melde "unpacking to /mobian.neu ($(platz)) ..."
 	if [ "$SRC" = - ]; then gzip -dc; else gzip -dc "$SRC"; fi | tar -x -p --numeric-owner -f - -C $N
 	rc=$?
-	[ $rc = 0 ] || melde "WARNUNG: gzip/tar rc=$rc"
+	[ $rc = 0 ] || melde "WARNING: gzip/tar rc=$rc"
 	if [ $rc != 0 ] || [ ! -f $N/etc/lisbon-rootfs ] || [ ! -e $N/usr/lib/systemd/systemd ]; then
 		sync; umount $MP; abbilden ro
-		stirb "Archiv unvollstaendig (rc=$rc, Marker oder systemd fehlt); /mobian.neu bleibt, Benutzerdaten in /$ERHALT: einspielen wiederholen"
+		stirb "archive incomplete (rc=$rc, marker or systemd missing); /mobian.neu stays, user data in /$ERHALT: repeat einspielen"
 	fi
 	if [ -d $K ]; then
 		for d in home root; do [ -d $K/$d ] && { rm -rf $N/$d; mv $K/$d $N/$d; }; done
@@ -188,47 +188,47 @@ einspielen() {
 		rm -rf $K
 	fi
 	mv $N $Z
-	melde "eingespielt: $(tr '\n' ' ' < $Z/etc/lisbon-rootfs), $(platz)"
+	melde "installed: $(tr '\n' ' ' < $Z/etc/lisbon-rootfs), $(platz)"
 	fertig
 }
 
 umzug() {
-	UD=$(find_part userdata) || stirb "keine Partition userdata"
+	UD=$(find_part userdata) || stirb "no partition userdata"
 	blkid /dev/$UD | grep -q 'TYPE="ext4"' && blkid /dev/$UD | grep -q 'LABEL="lisbon-root"' \
-		|| stirb "userdata ($UD) ist kein ext4 mit Label lisbon-root (Android?): nicht angefasst"
+		|| stirb "userdata ($UD) is not an ext4 with the label lisbon-root (Android?): not touched"
 	mkdir -p $UDMP
-	grep -q " $UDMP " /proc/mounts || mount -t ext4 -o ro,noload /dev/$UD $UDMP || stirb "userdata laesst sich nicht nur lesend einhaengen"
-	[ -f $UDMP/mobian/etc/lisbon-rootfs ] || { umount $UDMP; stirb "kein /mobian auf userdata"; }
+	grep -q " $UDMP " /proc/mounts || mount -t ext4 -o ro,noload /dev/$UD $UDMP || stirb "cannot mount userdata read-only"
+	[ -f $UDMP/mobian/etc/lisbon-rootfs ] || { umount $UDMP; stirb "no /mobian on userdata"; }
 	rw_einhaengen
-	[ -e $MP/mobian ] || [ -e $MP/mobian.neu ] && { umount $MP $UDMP; abbilden ro; stirb "im Bereich liegt schon /mobian (ersetzen: lisbon-super einspielen)"; }
+	[ -e $MP/mobian ] || [ -e $MP/mobian.neu ] && { umount $MP $UDMP; abbilden ro; stirb "the area holds /mobian already (replace: lisbon-super einspielen)"; }
 	braucht=$(du -sm $UDMP/mobian | cut -f1)
 	frei=$(df -m $MP | awk 'NR == 2 {print $4}')
-	melde "Umzug: /mobian auf userdata belegt $braucht MiB, im Bereich frei $frei MiB"
-	[ $((braucht + 256)) -le "$frei" ] || { umount $MP $UDMP; abbilden ro; stirb "zu wenig Platz ($braucht MiB + 256 MiB Reserve > $frei MiB); Platz schaffen (z. B. apt clean, journalctl --vacuum-size) oder einspielen"; }
+	melde "move: /mobian on userdata takes $braucht MiB, free in the area $frei MiB"
+	[ $((braucht + 256)) -le "$frei" ] || { umount $MP $UDMP; abbilden ro; stirb "not enough room ($braucht MiB + 256 MiB reserve > $frei MiB); make room (e.g. apt clean, journalctl --vacuum-size) or use einspielen"; }
 	mkdir $MP/mobian.neu
 	(cd $UDMP/mobian && tar -c -f - .) | tar -x -p --numeric-owner -f - -C $MP/mobian.neu || {
-		sync; umount $MP $UDMP; abbilden ro; stirb "Kopieren gescheitert; /mobian.neu bleibt im Bereich (vor neuem Versuch loeschen)"; }
+		sync; umount $MP $UDMP; abbilden ro; stirb "copying failed; /mobian.neu stays in the area (delete it before a new attempt)"; }
 	# busybox tar does not carry extended attributes: lisbon-erststart sets the file capabilities at the next start
 	rm -f $MP/mobian.neu/var/lib/lisbon/erststart
 	mv $MP/mobian.neu $MP/mobian
 	umount $UDMP
-	melde "Umzug fertig: $(tr '\n' ' ' < $MP/mobian/etc/lisbon-rootfs), $(platz); userdata unveraendert"
+	melde "move done: $(tr '\n' ' ' < $MP/mobian/etc/lisbon-rootfs), $(platz); userdata unchanged"
 	fertig
 }
 
 pruefsumme() {
 	[ $ORT = super ] || { pruefsumme_nachbarn; return; }
-	o=$(lisbon-lpdm pruefen /dev/$SUP $SLOT) || { echo "$o"; stirb "Bereich von Slot $SLOT nicht nutzbar: keine Pruefsumme"; }
+	o=$(lisbon-lpdm pruefen /dev/$SUP $SLOT) || { echo "$o"; stirb "area of slot $SLOT not usable: no checksum"; }
 	ende=$(cat /sys/class/block/$SUP/size)
 	bereiche=""; pos=0
-	for z in $(echo "$o" | awk '$1 == "ziel" {print $5 ":" $3}' | sort -n); do
+	for z in $(echo "$o" | awk '$1 == "target" {print $5 ":" $3}' | sort -n); do
 		s=${z%:*}; n=${z#*:}
 		[ $s -gt $pos ] && bereiche="$bereiche $pos:$((s - pos))"
 		pos=$((s + n))
 	done
 	[ $ende -gt $pos ] && bereiche="$bereiche $pos:$((ende - pos))"
 	summe=0; for b in $bereiche; do summe=$((summe + ${b#*:})); done
-	melde "pruefsumme ueber super ($SUP, $ende Sektoren) ohne die Extents von Slot $SLOT, Bereiche Start:Laenge in Sektoren:$bereiche"
+	melde "checksum over super ($SUP, $ende sectors) without the extents of slot $SLOT, ranges start:length in sectors:$bereiche"
 	h=$(for b in $bereiche; do
 		dd if=/dev/$SUP bs=1M iflag=skip_bytes,count_bytes,fullblock skip=$((${b%:*} * 512)) count=$((${b#*:} * 512)) status=none
 	done | sha256sum | cut -d' ' -f1)
@@ -239,10 +239,10 @@ pruefsumme() {
 # Area behind userdata: the neighbours a write across the borders would hit first (end of userdata,
 # flashinfo); read-only
 pruefsumme_nachbarn() {
-	UD=$(find_part userdata) || stirb "keine Partition userdata"
-	FI=$(find_part flashinfo) || stirb "keine Partition flashinfo"
+	UD=$(find_part userdata) || stirb "no partition userdata"
+	FI=$(find_part flashinfo) || stirb "no partition flashinfo"
 	n=$(($(cat /sys/class/block/$UD/size) * 512))
-	melde "pruefsumme ueber die letzten 64 MiB von userdata ($UD) und flashinfo ($FI, $(($(cat /sys/class/block/$FI/size) / 2048)) MiB)"
+	melde "checksum over the last 64 MiB of userdata ($UD) and flashinfo ($FI, $(($(cat /sys/class/block/$FI/size) / 2048)) MiB)"
 	h=$( { dd if=/dev/$UD bs=1M iflag=skip_bytes,count_bytes,fullblock skip=$((n - 67108864)) count=67108864 status=none
 		dd if=/dev/$FI bs=1M status=none; } | sha256sum | cut -d' ' -f1)
 	echo "LISBON-SUPER-PRUEFSUMME $h nachbarn=userdata-ende,flashinfo"
@@ -255,7 +255,7 @@ case "${1:-}" in
 	anlegen) shift; anlegen "$@" ;;
 	einspielen) shift; einspielen "$@" ;;
 	umzug) umzug ;;
-	einhaengen) rw_einhaengen; melde "schreibbar unter $MP ($DEV); zurueck: lisbon-super aushaengen" ;;
+	einhaengen) rw_einhaengen; melde "writable below $MP ($DEV); back: lisbon-super aushaengen" ;;
 	aushaengen) aushaengen; abbilden ro ;;
 	*) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

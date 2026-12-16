@@ -38,7 +38,7 @@ an)
 	rm -f "$ETC"
 	anwenden ;;
 aus)
-	printf '%s\n' '# Einstellung "WLAN im Schlaf aktiv halten" aus (/usr/lib/lisbon/wlan-schlaf): verdeckt die Vorgabe' \
+	printf '%s\n' '# Setting "keep Wi-Fi active during sleep" off (/usr/lib/lisbon/wlan-schlaf): overrides the default' \
 		'# /usr/lib/NetworkManager/conf.d/60-lisbon-wlan.conf.' \
 		'[device-lisbon-wlan]' 'match-device=type:wifi' 'keep-connected-on-sleep=no' '' \
 		'[connection-lisbon-wlan]' 'match-device=type:wifi' 'wifi.wake-on-wlan=0' > "$ETC.neu" &&

@@ -59,7 +59,7 @@ DBG=/sys/kernel/debug/lisbon-modem
 B=/usr/lib/lisbon/modem
 ND=$NV/nvdata/md/NVRAM/NVD_DATA
 
-err() { echo "lisbon-modem: FEHLER: $*" >&2; }
+err() { echo "lisbon-modem: ERROR: $*" >&2; }
 mask() { sed -E -e 's/^\[ *([0-9]+)\.([0-9]{3})[0-9]{3}\]/[\1.\2]/' \
 	-e 's/(^|[^0-9a-fA-FxX])[0-9]{6,}/\1######/g' \
 	-e 's/(^|[^0-9a-zA-Z])[0-9A-Fa-f]{15,22}([^0-9a-zA-Z]|$)/\1######\2/g'; }
@@ -101,7 +101,7 @@ konfig() {	# konfig [key=value ...]
 		dualsim=an|dualsim=aus|telefonkarte=[12]|datenkarte=[12]|netz_telefonkarte=2g|netz_telefonkarte=4g|\
 		netz_telefonkarte=2g-einmal|netz_datenkarte=2g|netz_datenkarte=4g|\
 		datensim_oberflaeche=an|datensim_oberflaeche=aus) ;;
-		*) err "unbekannt oder ungueltig: $kv"; return 2 ;;
+		*) err "unknown or invalid: $kv"; return 2 ;;
 		esac
 	done
 	mkdir -p "$RUN" || return 1
@@ -115,7 +115,7 @@ konfig() {	# konfig [key=value ...]
 			[ ! -f "$KARTEN_ALT" ] || sed -i "s/^${kv%%=*}_vorgabe=.*/${kv%%=*}_vorgabe=neu/" "$KARTEN_ALT" || return 1 ;;
 		esac
 	done
-	echo "$CONF: $*; gilt ab dem naechsten Start von lisbon-modem (datenkarte: lisbon-modem datensim)"
+	echo "$CONF: $*; applies from the next start of lisbon-modem (datenkarte: lisbon-modem datensim)"
 }
 
 # ExecStartPre (before the modem start): single or dual SIM. In dual SIM operation the WWAN port stays away, the
@@ -124,9 +124,9 @@ modus_start() {
 	mkdir -p $RUN
 	w=$(conf dualsim $DUAL_VORGABE)
 	if [ "$w" != an ]; then m="einzel dualsim=$w"
-	elif [ -e $RUN/mux-fehler ]; then m="einzel Multiplexer beim letzten Start gescheitert"
-	elif [ ! -c /dev/ttyCCCI0 ]; then m="einzel Treiber ohne /dev/ttyCCCI0"
-	elif ! grep -q '^n_gsm' /proc/tty/ldiscs 2>/dev/null; then m="einzel Kernel ohne n_gsm"
+	elif [ -e $RUN/mux-fehler ]; then m="einzel multiplexer failed at the last start"
+	elif [ ! -c /dev/ttyCCCI0 ]; then m="einzel driver without /dev/ttyCCCI0"
+	elif ! grep -q '^n_gsm' /proc/tty/ldiscs 2>/dev/null; then m="einzel kernel without n_gsm"
 	else m=dual; fi
 	echo "$m" > $RUN/modus
 	rm -rf $RUN/mux $RUN/netz $RUN/rollen $RUN/karten $RUN/karten-neu "$KARTEN_AUFTRAG" $RUN/karten-ruhe
@@ -174,7 +174,7 @@ modus_nach() {
 }
 
 # ---- Datenkarte (Dual-SIM) ----
-# Modem-Objekte: Zeilen "<schacht> <pfad>" (Schacht 0: Einzel-SIM)
+# modem objects: lines "<slot> <path>" (slot 0: single SIM)
 mm_modems() {
 	for p in $(mmcli -L -K 2>/dev/null | sed -n 's/^modem-list.value\[[0-9]*\] *: *//p'); do
 		d=$(mm_key "$p" modem.generic.device)
@@ -230,12 +230,12 @@ anruf_status() (
 	done
 )
 datensim_zeigen() {
-	echo "datenkarte: konfiguriert $(datenkarte), telefonkarte $(telefonkarte), modus $(cat $RUN/modus 2>/dev/null || echo -)"
-	systemctl -q is-active ModemManager.service || { echo "modemmanager: aus"; return 0; }
+	echo "datenkarte: configured $(datenkarte), telefonkarte $(telefonkarte), modus $(cat $RUN/modus 2>/dev/null || echo -)"
+	systemctl -q is-active ModemManager.service || { echo "modemmanager: off"; return 0; }
 	mm_modems | while read -r s p; do
-		echo "schacht $s: ${p##*/Modem/} $(mm_key "$p" modem.generic.model), $(mm_key "$p" modem.generic.state)$(mmcli -m "$p" -K 2>/dev/null | grep -q '(net)' && echo ', netzschnittstellen')"
+		echo "slot $s: ${p##*/Modem/} $(mm_key "$p" modem.generic.model), $(mm_key "$p" modem.generic.state)$(mmcli -m "$p" -K 2>/dev/null | grep -q '(net)' && echo ', network interfaces')"
 	done
-	nmcli -t -f NAME,TYPE,DEVICE c show --active 2>/dev/null | awk -F: '$2 == "gsm" { print "aktiv: " $1 " auf " $3 }'
+	nmcli -t -f NAME,TYPE,DEVICE c show --active 2>/dev/null | awk -F: '$2 == "gsm" { print "active: " $1 " on " $3 }'
 }
 # Only an ICCID identifies a subscription. A device ID describes its current
 # slot and must never be used to assign an unbound profile to a new card.
@@ -284,7 +284,7 @@ EOF
 		fi
 		DATEN_PROFIL=${an:-$eigen}
 	    case "$DATEN_PROFIL" in
-	    *" "*|"") err "Kein eindeutiges Datenprofil in Schacht $1"; return 1 ;;
+	    *" "*|"") err "no unambiguous data profile in slot $1"; return 1 ;;
 	    esac ;;
 	behalten) case "$an" in *" "*) ;; *) DATEN_PROFIL=$an ;; esac ;;
 	aus) ;;
@@ -356,7 +356,7 @@ EOF
 			[ "$(LC_ALL=C nmcli -t radio wwan)" = enabled ] &&
 			[ "$(LC_ALL=C nmcli -g gsm.sim-id c show uuid "$2")" = "$3" ] &&
 			[ "$(mm_sim_id "$p")" = "$3" ] && [ ! -e "$RUN/karten-neu" ] || return 1
-		echo "lisbon-modem: NetworkManager verbindet Schacht $1 nicht von selbst, Profil wird aktiviert"
+		echo "lisbon-modem: NetworkManager does not connect slot $1 by itself, activating the profile"
 		read -r uptime _ < /proc/uptime
 		remaining=$((ende - ${uptime%%.*}))
 		[ "$remaining" -gt 0 ] || break
@@ -365,21 +365,21 @@ EOF
 			[ "$(LC_ALL=C nmcli -g GENERAL.CON-UUID d show "$port")" = "$2" ] && return 0
 		return 1
 	done
-	err "Profil auf Schacht $1 nach 150 s nicht aktiviert"; return 1
+	err "profile on slot $1 not activated after 150 s"; return 1
 }
 # datensim_setzen <slot> [--warten]: switch by hand
 datensim_setzen() {
 	n=$1
-	case "$n" in 1|2) ;; *) err "Aufruf: lisbon-modem datensim 1|2 [--warten]"; return 2 ;; esac
+	case "$n" in 1|2) ;; *) err "usage: lisbon-modem datensim 1|2 [--warten]"; return 2 ;; esac
 	case "$(cat $RUN/modus 2>/dev/null)" in
 	dual*) ;;
-	*) err "nicht im Dual-SIM-Betrieb ($(cat $RUN/modus 2>/dev/null || echo 'Dienst aus')): nur datenkarte=$n gesetzt"
+	*) err "not in dual SIM operation ($(cat $RUN/modus 2>/dev/null || echo 'service off')): only datenkarte=$n set"
 	   konfig_setzen datenkarte "$n"; return 1 ;;
 	esac
 	case "$(karten)" in
 	12) ;;
 	*) konfig_setzen datenkarte "$n"
-	   err "nur eine Karte gesteckt ($(karten)): datenkarte=$n gesetzt, gilt mit zwei Karten"; return 1 ;;
+	   err "only one card inserted ($(karten)): datenkarte=$n set, applies with two cards"; return 1 ;;
 	esac
 	# A locked SIM may have become readable since the last event.
 	[ ! -e "$KARTEN_AUFTRAG" ] || karten_wechsel || return 1
@@ -387,7 +387,7 @@ datensim_setzen() {
 	[ "$(karten)" = 12 ] && [ ! -e "$KARTEN_AUFTRAG" ] && [ ! -e "$RUN/karten-neu" ] || return 1
 	t0=$(date +%s)
 	wechsel 12 "$n" 600 "" "${2:-}" || return 1
-	[ "${2:-}" != --warten ] || echo "lisbon-modem: verbunden ueber Schacht $n nach $(( $(date +%s) - t0 )) s"
+	[ "${2:-}" != --warten ] || echo "lisbon-modem: connected through slot $n after $(( $(date +%s) - t0 )) s"
 }
 # Only a deliberate, SIM-bound selection may move the network ports.
 datensim_profil() (
@@ -409,26 +409,26 @@ anruf_abwarten() (
 	last=
 	while :; do
 		if [ -e "$RUN/karten-neu" ]; then
-			err "$2 zurueckgestellt: neuer Kartenstand liegt vor"
+			err "$2 postponed: a new set of cards is pending"
 			return 1
 		fi
 		anruf_status "$3"
 		case "$?" in
 		0) reason= ;;
-		1) reason="Anruf laeuft" ;;
-		*) reason="Rufstatus unbekannt" ;;
+		1) reason="call in progress" ;;
+		*) reason="call state unknown" ;;
 		esac
 		read -r uptime _ < /proc/uptime
 		if [ "${uptime%%.*}" -ge "$deadline" ]; then
-			err "$2 zurueckgestellt: Wartezeit von $1 s abgelaufen"
+			err "$2 postponed: waiting time of $1 s is over"
 			return 1
 		fi
 		if [ -z "$reason" ]; then
 			[ ! -e "$RUN/karten-neu" ] && return 0
-			err "$2 zurueckgestellt: neuer Kartenstand liegt vor"
+			err "$2 postponed: a new set of cards is pending"
 			return 1
 		fi
-		[ "$reason" = "$last" ] || echo "lisbon-modem: $reason, warte auf $2 (hoechstens $1 s)"
+		[ "$reason" = "$last" ] || echo "lisbon-modem: $reason, waiting for $2 (at most $1 s)"
 		last=$reason
 		sleep 5
 	done
@@ -533,8 +533,8 @@ melden() {
 		[ "$u" -ge 1000 ] 2>/dev/null && [ -S "$d/bus" ] || continue
 		n_=$(id -nu "$u" 2>/dev/null) || continue
 		r_=$(busctl --machine="$n_@.host" --user -- call org.freedesktop.Notifications /org/freedesktop/Notifications \
-			org.freedesktop.Notifications Notify susssasa{sv}i Mobilfunk 0 network-mobile-100 "$1" "$2" 0 0 -1 \
-			2>&1 >/dev/null) || err "Benachrichtigung an $n_ nicht zugestellt: $r_"
+			org.freedesktop.Notifications Notify susssasa{sv}i "Mobile network" 0 network-mobile-100 "$1" "$2" 0 0 -1 \
+			2>&1 >/dev/null) || err "notification to $n_ not delivered: $r_"
 	done
 }
 # the modem object of slot $1 has a SIM
@@ -563,9 +563,9 @@ objekte_nachproben() {
 		sleep 2; t=$((t + 2))
 	done
 	for s in $fehlt; do
-		anruf_status "$1" reprobe && [ ! -e "$RUN/karten-neu" ] || { err "Schacht $s: Neupruefung zurueckgestellt"; continue; }
+		anruf_status "$1" reprobe && [ ! -e "$RUN/karten-neu" ] || { err "slot $s: reprobe postponed"; continue; }
 		timeout 3 mmcli --inhibit-device=mtk-eccci-sim$s >/dev/null 2>&1
-		echo "lisbon-modem: Schacht $s mit Karte, Modem-Objekt ohne SIM: neu geprobt"
+		echo "lisbon-modem: slot $s with a card, modem object without SIM: probed again"
 	done
 }
 
@@ -611,23 +611,23 @@ wechsel_zurueck() {
 		fi
 	fi
 	if [ -n "$enabled_profile" ]; then
-		nmcli c modify uuid "$enabled_profile" connection.autoconnect no || err "Autoconnect nicht deaktiviert"
+		nmcli c modify uuid "$enabled_profile" connection.autoconnect no || err "autoconnect not switched off"
 	fi
 	while read -r u bind; do
 		[ -n "$u" ] || continue
-		nmcli c modify uuid "$u" gsm.device-id "${bind#old:}" || err "Geraetebindung nicht wiederhergestellt"
+		nmcli c modify uuid "$u" gsm.device-id "${bind#old:}" || err "device binding not restored"
 	done <<EOF
 $restore_bindings
 EOF
 	for u in $restore_autoconnect; do
-		nmcli c modify uuid "$u" connection.autoconnect yes || err "Autoconnect nicht wiederhergestellt"
+		nmcli c modify uuid "$u" connection.autoconnect yes || err "autoconnect not restored"
 	done
 }
 
 wechsel() (
 	: > "$RUN/karten-ruhe" || return 1
 	restore_bindings= restore_autoconnect= enabled_profile= stopped= backup= tmpdir=
-	trap 'wechsel_zurueck || err "Vorherige Datenrolle konnte nicht sicher wiederhergestellt werden"
+	trap 'wechsel_zurueck || err "the previous data role could not be restored safely"
 	if [ -n "$tmpdir" ]; then rm -f "$tmpdir/${CONF##*/}" "$tmpdir/${KARTEN_ALT##*/}"; rmdir "$tmpdir"; fi
 	if [ -n "$stopped" ]; then systemctl start ModemManager.service; fi
 	rm -f "$RUN/karten-ruhe"' 0
@@ -636,7 +636,7 @@ wechsel() (
 	ende=$(( $(date +%s) + 90 ))
 	until mm_kennungen "$1"; do
 		[ ! -e "$RUN/karten-neu" ] || return 1
-		[ "$(date +%s)" -lt "$ende" ] || { err "SIM-Kennungen noch nicht lesbar"; return 1; }
+		[ "$(date +%s)" -lt "$ende" ] || { err "SIM identifiers not readable yet"; return 1; }
 		sleep 3
 	done
 	nm_profile_lesen || return 1
@@ -659,7 +659,7 @@ wechsel() (
 		selected=$profile
 		anruf_abwarten "$3" Kartenwechsel "$1" || return 1
 		nm_profile_lesen || return 1
-		[ "$selected" = "$profile" ] || { err "Profilauswahl geaendert"; return 1; }
+		[ "$selected" = "$profile" ] || { err "profile selection changed"; return 1; }
 	fi
 	mm_kennungen "$1" && [ "$snapshot" = "$icc1:$icc2:$dev1:$dev2" ] || return 1
 	if [ -n "$guard" ]; then
@@ -697,7 +697,7 @@ wechsel() (
 		# one can attach. Otherwise the modem refuses EDALLOW with CME 4117.
 		case "$1:$owner" in
 		1:2|2:1) "$B/lisbon-mdinit" at 'AT+EDALLOW=0' 5 "$owner" >/dev/null 2>&1 ||
-			err "Datenzugang nicht freigegeben" ;;
+			err "data access not enabled" ;;
 		esac
 		netz_zuordnen || return 1
 		systemctl start ModemManager.service || return 1
@@ -706,7 +706,7 @@ wechsel() (
 		rollen_schreiben || return 1
 	fi
 	if [ "$1" != 0 ] && [ "$aktion" = aus ]; then
-		melden "Standard-SIM für mobile Daten geändert" "Die bisherige Datenkarte fehlt. Mobile Daten sind aus."
+		melden "Default SIM for mobile data changed" "The previous data card is missing. Mobile data is off."
 	fi
 	connected=
 	if [ -n "$DATEN_PROFIL" ] && { [ "$2" != automatisch ] || [ "$owner" != "$dat" ]; } &&
@@ -722,7 +722,7 @@ wechsel() (
 	backup= restore_bindings= restore_autoconnect= enabled_profile=
 	# A role change with the radio off still persists.
 	if [ "${5:-}" = --warten ] && [ -z "$connected" ]; then
-		err "Datenkarte gesetzt, mobiler Funk ist aus oder nicht verfügbar"; return 1
+		err "data card set, mobile radio is off or not available"; return 1
 	fi
 	return 0
 )
@@ -730,12 +730,12 @@ wechsel() (
 status() {
 	echo "dienst: $(systemctl is-active lisbon-modem.service) ($(systemctl show -P StatusText lisbon-modem.service))"
 	echo "zustand: $(cat $RUN/state 2>/dev/null || echo -)"
-	echo "modus: $(cat $RUN/modus 2>/dev/null || echo -)$([ -e $RUN/mux-fehler ] && echo ', Multiplexer gescheitert')"
+	echo "modus: $(cat $RUN/modus 2>/dev/null || echo -)$([ -e $RUN/mux-fehler ] && echo ', multiplexer failed')"
 	case "$(cat $RUN/modus 2>/dev/null)" in
-	dual*) echo "karten: $(karten)$([ -e "$KARTEN_AUFTRAG" ] && echo ", ausstehend $(karten "$KARTEN_AUFTRAG")")$([ -e $RUN/karten-neu ] && echo ", neu $(karten $RUN/karten-neu)")"
+	dual*) echo "karten: $(karten)$([ -e "$KARTEN_AUFTRAG" ] && echo ", pending $(karten "$KARTEN_AUFTRAG")")$([ -e $RUN/karten-neu ] && echo ", new $(karten $RUN/karten-neu)")"
 	       echo "datenkarte: $(datenkarte) (netz: $(sed -n 's/^ID_MM_PHYSDEV_UID=mtk-eccci-sim//p' $RUN/netz 2>/dev/null)), telefonkarte: $(telefonkarte)" ;;
 	esac
-	echo "modul: $(grep -q '^eccci ' /proc/modules && echo geladen || echo nicht geladen)," \
+	echo "modul: $(grep -q '^eccci ' /proc/modules && echo loaded || echo not loaded)," \
 		"wwan-port: $(ls /dev/wwan*at* 2>/dev/null | tr '\n' ' ')"
 	echo "modemmanager: $(systemctl is-active ModemManager.service)," \
 		"networkmanager wwan: $(nmcli -t radio wwan 2>/dev/null || echo -)"
@@ -745,24 +745,24 @@ status() {
 
 nv_str() { dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | tr -d '\000' | tr -cd ' -~'; }
 nv_u8() { od -An -tu1 -j "$2" -N1 "$1" 2>/dev/null | tr -d ' '; }
-nv_check() {	# layout of the files: docs/modem.md, section "Gespeicherter Initial-Attach-APN"
-	[ -d $ND ] || { err "$ND fehlt"; return 1; }
+nv_check() {	# layout of the files: docs/modem.md, section about the stored initial attach APN
+	[ -d $ND ] || { err "$ND missing"; return 1; }
 	f=$ND/D2A0_001
 	if [ -r $f ]; then
 		for r in 0 1; do
 			o=$((64 + r * 909)); a=$(nv_str $f $((o + 128)) 128)
 			[ -n "$a" ] && echo "ia-apn slot$((r + 1)): $a $(nv_str $f $((o + 384)) 16)"
 		done
-	else echo "ia-apn (D2A0_001): keiner"; fi
+	else echo "ia-apn (D2A0_001): none"; fi
 	f=$ND/D2CF_000
 	if [ -r $f ]; then
 		for r in 0 1; do
 			o=$((64 + r * 264)); [ -n "$(nv_str $f $o 32)" ] || continue
-			echo "daten slot$((r + 1)) (D2CF_000): mobile-daten $(nv_u8 $f $((o + 128))) roaming $(nv_u8 $f $((o + 129)))"
+			echo "data slot$((r + 1)) (D2CF_000): mobile-data $(nv_u8 $f $((o + 128))) roaming $(nv_u8 $f $((o + 129)))"
 		done
-	else echo "daten (D2CF_000): nicht gesetzt"; fi
+	else echo "data (D2CF_000): not set"; fi
 	f=$ND/D210_001
-	[ -r $f ] && echo "daten-sim (D210_001): slot $(nv_u8 $f 320)" || echo "daten-sim (D210_001): nicht gesetzt"
+	[ -r $f ] && echo "data-sim (D210_001): slot $(nv_u8 $f 320)" || echo "data-sim (D210_001): not set"
 	return 0
 }
 
@@ -772,15 +772,15 @@ case "${1:-}" in
 	     journalctl -q -b -u lisbon-modem.service -n "$n" --no-pager -o short-monotonic 2>/dev/null | mask
 	     [ -d $DBG ] || mount -t debugfs none /sys/kernel/debug 2>/dev/null
 	     echo "--- kernel"; [ -r $DBG/events ] && tail -n "$n" $DBG/events ;;
-	at) shift; [ -n "${1:-}" ] || { err "Aufruf: lisbon-modem at '<AT-Befehl>' [sekunden] [sim]"; exit 2; }
+	at) shift; [ -n "${1:-}" ] || { err "usage: lisbon-modem at '<AT command>' [seconds] [sim]"; exit 2; }
 	    [ -e $RUN/mux/basis ] || ! systemctl -q is-active ModemManager.service \
-		|| { err "ModemManager hat den AT-Kanal (systemctl stop ModemManager)"; exit 1; }
+		|| { err "ModemManager holds the AT channel (systemctl stop ModemManager)"; exit 1; }
 	    exec $B/lisbon-mdinit at "$1" "${2:-5}" "${3:-1}" ;;
 	modus) case "${2:-}" in start) modus_start ;; nach) modus_nach ;;
-	       *) err "Aufruf: lisbon-modem modus start|nach"; exit 2 ;; esac ;;
+	       *) err "usage: lisbon-modem modus start|nach"; exit 2 ;; esac ;;
 	datensim) if [ -n "${2:-}" ]; then datensim_setzen "$2" "${3:-}"; else datensim_zeigen; fi ;;
 	datensim-profil) datensim_profil "${2:-}" || {
-		melden "Mobile Daten" "Datenkarte oder Verbindung konnte nicht eingerichtet werden."
+		melden "Mobile data" "The data card or the connection could not be set up."
 		exit 1
 	} ;;
 	karten-wechsel) karten_wechsel ;;

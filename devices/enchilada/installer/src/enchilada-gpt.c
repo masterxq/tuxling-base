@@ -113,7 +113,7 @@ struct table {
 
 static int fail(const char *m, const char *what)
 {
-	printf("FEHLER: %s: %s\n", what, m);
+	printf("ERROR: %s: %s\n", what, m);
 	return -1;
 }
 
@@ -258,7 +258,7 @@ static int write_block(uint64_t lba, const unsigned char *d, const char *what)
 
 	free(chk);
 	if (!ok) {
-		printf("FEHLER: block %llu (%s) not written or check failed\n", (unsigned long long)lba, what);
+		printf("ERROR: block %llu (%s) not written or check failed\n", (unsigned long long)lba, what);
 		return -1;
 	}
 	return 0;
@@ -286,7 +286,7 @@ int main(int argc, char **argv)
 		write_mode = 1;
 		want = strtoull(argv[i + 1], &end, 10);
 		if (*end || !want) {
-			printf("FEHLER: invalid size %s\n", argv[i + 1]);
+			printf("ERROR: invalid size %s\n", argv[i + 1]);
 			return 2;
 		}
 	} else {
@@ -295,14 +295,14 @@ int main(int argc, char **argv)
 	}
 	if (!dev) {
 		if (find_lu(lu, sizeof(lu))) {
-			printf("FEHLER: no partition userdata\n");
+			printf("ERROR: no partition userdata\n");
 			return 1;
 		}
 		dev = lu;
 	}
 	fd = open(dev, write_mode ? O_RDWR | O_SYNC : O_RDONLY);
 	if (fd < 0 || fstat(fd, &st)) {
-		printf("FEHLER: %s: %s\n", dev, strerror(errno));
+		printf("ERROR: %s: %s\n", dev, strerror(errno));
 		return 1;
 	}
 	if (S_ISBLK(st.st_mode)) {
@@ -311,7 +311,7 @@ int main(int argc, char **argv)
 
 		isblk = 1;
 		if (ioctl(fd, BLKSSZGET, &s) || ioctl(fd, BLKGETSIZE64, &bytes)) {
-			printf("FEHLER: %s: size unknown\n", dev);
+			printf("ERROR: %s: size unknown\n", dev);
 			return 1;
 		}
 		bs = (uint64_t)s;
@@ -321,14 +321,14 @@ int main(int argc, char **argv)
 		lbas = (uint64_t)st.st_size / bs;
 	}
 	if (bs < 512 || bs > 65536 || lbas < 64) {
-		printf("FEHLER: %s: invalid block size %llu\n", dev, (unsigned long long)bs);
+		printf("ERROR: %s: invalid block size %llu\n", dev, (unsigned long long)bs);
 		return 1;
 	}
 	align = ALIGN_BYTES / bs ? ALIGN_BYTES / bs : 1;
-	if (load(1, &p, "primaere GPT"))
+	if (load(1, &p, "primary GPT"))
 		return 1;
 	if (p.alt != lbas - 1) {
-		printf("FEHLER: backup copy not at the end of the LU (alternate %llu, last %llu)\n",
+		printf("ERROR: backup copy not at the end of the LU (alternate %llu, last %llu)\n",
 		       (unsigned long long)p.alt, (unsigned long long)(lbas - 1));
 		return 1;
 	}
@@ -336,7 +336,7 @@ int main(int argc, char **argv)
 		return 1;
 	if (b.alt != 1 || b.num != p.num || b.esize != p.esize || b.first != p.first || b.last != p.last ||
 	    memcmp(p.ent, b.ent, (size_t)p.num * p.esize)) {
-		printf("FEHLER: primary and backup GPT differ\n");
+		printf("ERROR: primary and backup GPT differ\n");
 		return 1;
 	}
 	for (uint32_t k = 0; k < p.num; k++) {
@@ -345,20 +345,20 @@ int main(int argc, char **argv)
 			continue;
 		if (name_is(e, "userdata")) {
 			if (ud >= 0) {
-				printf("FEHLER: userdata twice\n");
+				printf("ERROR: userdata twice\n");
 				return 1;
 			}
 			ud = (int)k;
 		} else if (name_is(e, "linux")) {
 			if (lx >= 0) {
-				printf("FEHLER: linux twice\n");
+				printf("ERROR: linux twice\n");
 				return 1;
 			}
 			lx = (int)k;
 		}
 	}
 	if (ud < 0) {
-		printf("FEHLER: no entry userdata\n");
+		printf("ERROR: no entry userdata\n");
 		return 1;
 	}
 	ud_start = le64(p.ent + (size_t)ud * p.esize + ENT_START);
@@ -374,12 +374,12 @@ int main(int argc, char **argv)
 			continue;
 		if (le64(e + ENT_END) >= ud_start) {
 			name_of(e, nn);
-			printf("FEHLER: partition %s lies behind the start of userdata\n", nn);
+			printf("ERROR: partition %s lies behind the start of userdata\n", nn);
 			return 1;
 		}
 	}
 	if (ud_end < ud_start || ud_end > p.last || (lx >= 0 && (lx_start <= ud_end || lx_end < lx_start || lx_end > p.last))) {
-		printf("FEHLER: userdata/linux outside the usable range or in the wrong order\n");
+		printf("ERROR: userdata/linux outside the usable range or in the wrong order\n");
 		return 1;
 	}
 	if (lx < 0 && ud_end == p.last)
@@ -404,18 +404,18 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (!strcmp(layout, "other")) {
-		printf("FEHLER: table neither stock nor userdata + linux up to the end: nothing written\n");
+		printf("ERROR: table neither stock nor userdata + linux up to the end: nothing written\n");
 		return 1;
 	}
 	if (want % bs || want % 4096 || want < MIN_USERDATA) {
-		printf("FEHLER: %llu bytes: multiple of %llu and 4096, at least 1 GiB\n", (unsigned long long)want,
+		printf("ERROR: %llu bytes: multiple of %llu and 4096, at least 1 GiB\n", (unsigned long long)want,
 		       (unsigned long long)bs);
 		return 1;
 	}
 	new_lx_start = (ud_start + want / bs + align - 1) / align * align;
 	new_ud_end = new_lx_start - 1;
 	if (new_lx_start > p.last || (p.last - new_lx_start + 1) * bs < MIN_LINUX) {
-		printf("FEHLER: userdata of %llu bytes leaves less than %llu bytes for linux\n", (unsigned long long)want,
+		printf("ERROR: userdata of %llu bytes leaves less than %llu bytes for linux\n", (unsigned long long)want,
 		       (unsigned long long)MIN_LINUX);
 		return 1;
 	}
@@ -433,11 +433,11 @@ int main(int argc, char **argv)
 				break;
 			}
 		if (lx < 0) {
-			printf("FEHLER: no free entry for linux\n");
+			printf("ERROR: no free entry for linux\n");
 			return 1;
 		}
 		if (new_guid(guid)) {
-			printf("FEHLER: no GUID for linux\n");
+			printf("ERROR: no GUID for linux\n");
 			return 1;
 		}
 	}
@@ -464,7 +464,7 @@ int main(int argc, char **argv)
 	}
 	for (int t = 0; t < 2; t++) {
 		struct table *x = tabs[t];
-		const char *w = t ? "primaer" : "Sicherung";
+		const char *w = t ? "primary" : "backup";
 		for (size_t o = 0; o < x->ent_bytes; o += bs)
 			if (write_block(x->entry_lba + o / bs, x->ent + o, w))
 				return 3;
@@ -476,7 +476,7 @@ int main(int argc, char **argv)
 	printf("userdata: %llu -> %llu bytes (end %llu -> %llu); linux %s: %llu..%llu (%llu bytes)\n",
 	       (unsigned long long)((ud_end - ud_start + 1) * bs),
 	       (unsigned long long)((new_ud_end - ud_start + 1) * bs), (unsigned long long)ud_end,
-	       (unsigned long long)new_ud_end, neu ? "neu" : "verschoben", (unsigned long long)new_lx_start,
+	       (unsigned long long)new_ud_end, neu ? "new" : "moved", (unsigned long long)new_lx_start,
 	       (unsigned long long)p.last, (unsigned long long)((p.last - new_lx_start + 1) * bs));
 	return 0;
 }

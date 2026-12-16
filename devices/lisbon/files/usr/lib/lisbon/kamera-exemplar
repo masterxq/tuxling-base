@@ -117,7 +117,7 @@ def nvmem_suchen(sensor, warten):
     c = SENSOREN[sensor]['compatible'].encode()
     clients = [p for p in glob.glob('/sys/bus/i2c/devices/*') if c in compatible(p)]
     if len(clients) != 1:
-        raise Fehler('Sensor %s: %d I2C-Geraete mit compatible %s' % (sensor, len(clients), c.decode()))
+        raise Fehler('sensor %s: %d I2C devices with compatible %s' % (sensor, len(clients), c.decode()))
     bus = os.path.dirname(os.path.realpath(clients[0]))
     eeproms = [os.path.join(bus, n) for n in sorted(os.listdir(bus)) if re.fullmatch(r'\d+-[0-9a-f]{4}', n)
                and any(x.startswith(b'atmel,24c') for x in compatible(os.path.join(bus, n)))]
@@ -130,7 +130,7 @@ def nvmem_suchen(sensor, warten):
         if nv:
             return nv[0]
         if time.monotonic() >= ende:
-            raise Fehler('Sensor %s: EEPROM %s ohne nvmem (Treiber at24 nicht gebunden?)' % (
+            raise Fehler('sensor %s: EEPROM %s without nvmem (driver at24 not bound?)' % (
                 sensor, os.path.basename(eeproms[0])))
         time.sleep(0.2)
 
@@ -141,14 +141,14 @@ def otp_suchen(sensor, warten):
     c = s['compatible'].encode()
     clients = [p for p in glob.glob('/sys/bus/i2c/devices/*') if c in compatible(p)]
     if len(clients) != 1:
-        raise Fehler('Sensor %s: %d I2C-Geraete mit compatible %s' % (sensor, len(clients), c.decode()))
+        raise Fehler('sensor %s: %d I2C devices with compatible %s' % (sensor, len(clients), c.decode()))
     ende = time.monotonic() + warten
     while True:
         nv = [os.path.dirname(p) for p in glob.glob(os.path.join(clients[0], s['nvmem'] + '*', 'nvmem'))]
         if nv:
             return nv[0]
         if time.monotonic() >= ende:
-            raise Fehler('Sensor %s: kein nvmem %s* (Treiber ohne OTP-Zugang?)' % (sensor, s['nvmem']))
+            raise Fehler('sensor %s: no nvmem %s* (driver without OTP access?)' % (sensor, s['nvmem']))
         time.sleep(0.2)
 
 
@@ -168,9 +168,9 @@ def otp_lesen(sensor, quelle):
                 f.seek(s['lage'][name])
                 d = f.read(laenge)
         else:
-            raise Fehler('Zelle %s nicht gefunden (%s)' % (name, quelle))
+            raise Fehler('cell %s not found (%s)' % (name, quelle))
         if len(d) != laenge:
-            raise Fehler('Zelle %s: %d statt %d Byte' % (name, len(d), laenge))
+            raise Fehler('cell %s: %d instead of %d bytes' % (name, len(d), laenge))
         aus[name] = d
     return aus
 
@@ -179,7 +179,7 @@ def lesen(pfad, laenge):
     with open(pfad, 'rb') as f:         # read-only
         d = f.read(laenge)
     if len(d) < laenge:
-        raise Fehler('%s: nur %d von %d Byte' % (pfad, len(d), laenge))
+        raise Fehler('%s: only %d of %d bytes' % (pfad, len(d), laenge))
     d = bytearray(d)
     d[SERIE[0]:SERIE[0] + SERIE[1]] = bytes(SERIE[1])
     return bytes(d)
@@ -210,7 +210,7 @@ def be16(d, o):
 
 def block(d, start, laenge, name):
     if be16(d, start + laenge) not in crc16(d[start:start + laenge]):
-        raise Fehler('Pruefsumme des Blocks %s (0x%04x, %d B) falsch' % (name, start, laenge))
+        raise Fehler('checksum of block %s (0x%04x, %d B) wrong' % (name, start, laenge))
     return d[start:start + laenge]
 
 
@@ -220,37 +220,37 @@ def awb_felder(d, awb):
     modul = {n: be16(d, awb + 0x18 + 2 * i) for i, n in enumerate(namen)}
     for n in ('rg', 'bg'):
         if not gold[n] or not modul[n]:
-            raise Fehler('AWB-Block: Verhaeltnis %s ist 0' % n)
+            raise Fehler('AWB block: ratio %s is 0' % n)
     if not all(gold[n] >> 6 for n in ('r', 'gr', 'gb', 'b')):
-        raise Fehler('AWB-Block: Kanalwert des Bezugsmoduls ist 0')
+        raise Fehler('AWB block: channel value of the reference module is 0')
     return gold, modul
 
 
 def awb_otp(z, golden, modul):
-    """AWB-Zelle eines Sensor-OTP: Flag, CRC, Felder -> (gold, modul)."""
+    """AWB cell of a sensor OTP: flag, CRC, fields -> (gold, modul)."""
     if (z[0] >> 6) & 3 != 1:
-        raise Fehler('AWB-Zelle: Flag 0x%02x nicht gueltig' % z[0])
+        raise Fehler('AWB cell: flag 0x%02x not valid' % z[0])
     if be16(z, len(z) - 2) not in crc16(z[:-2]):
-        raise Fehler('Pruefsumme der AWB-Zelle falsch')
+        raise Fehler('checksum of the AWB cell wrong')
     namen = ('r', 'gr', 'gb', 'b', 'rg', 'bg', 'grgb')
     gold = {n: be16(z, golden + 2 * i) for i, n in enumerate(namen)}
     mod = {n: be16(z, modul + 2 * i) for i, n in enumerate(namen)}
     for n in ('rg', 'bg'):
         if not gold[n] or not mod[n]:
-            raise Fehler('AWB-Zelle: Verhaeltnis %s ist 0' % n)
+            raise Fehler('AWB cell: ratio %s is 0' % n)
         f = gold[n] / mod[n]
         if not MODULFAKTOR[0] <= f <= MODULFAKTOR[1]:
-            raise Fehler('AWB-Zelle: Modulkorrektur %s %.3f unplausibel' % (n, f))
+            raise Fehler('AWB cell: module correction %s %.3f implausible' % (n, f))
     return gold, mod
 
 
 def lsc_otp(z):
     """LSC cell of a sensor OTP: flag, 1868 B table, CRC -> table (CRC over the table or over flag + table)."""
     if (z[0] >> 6) & 3 != 1:
-        raise Fehler('LSC-Zelle: Flag 0x%02x nicht gueltig' % z[0])
+        raise Fehler('LSC cell: flag 0x%02x not valid' % z[0])
     ref = be16(z, 1 + LSC_LAENGE)
     if ref not in crc16(z[1:1 + LSC_LAENGE]) and ref not in crc16(z[:1 + LSC_LAENGE]):
-        raise Fehler('Pruefsumme der LSC-Zelle falsch')
+        raise Fehler('checksum of the LSC cell wrong')
     return z[1:1 + LSC_LAENGE]
 
 
@@ -267,16 +267,16 @@ def lsc_karte(b):
     by, hoehe = ((bl >> 12) & 0xF) + 1, bl & 0xFFF
     wq, hq = w // 2, h // 2
     if not (3 <= nx <= 17 and 3 <= ny <= 17 and 0x44 + nx * ny * 8 <= len(b) and wq and hq and breite and hoehe):
-        raise Fehler('Schattierungsblock: Kopf unplausibel (%dx%d Knoten, Bild %dx%d)' % (nx, ny, w, h))
+        raise Fehler('shading block: header implausible (%dx%d nodes, image %dx%d)' % (nx, ny, w, h))
     xs = [float(i * breite) for i in range(bx)] + [float(wq)]
     ys = [float(i * hoehe) for i in range(by)] + [float(hq)]
     xs, ys = [x / wq for x in xs], [y / hq for y in ys]
     if len(xs) != nx or len(ys) != ny or breite * (nx - 2) + (rest >> 16) != wq:
-        raise Fehler('Schattierungsblock: Kopf passt nicht zum Knotengitter')
+        raise Fehler('shading block: header does not match the node grid')
     v = struct.unpack_from('<%dH' % (nx * ny * 4), b, 0x44)
     g = [[[v[(j * nx + i) * 4 + k] / 8192.0 for k in range(4)] for i in range(nx)] for j in range(ny)]
     if min(v) == 0:
-        raise Fehler('Schattierungsblock: Gewinn 0')
+        raise Fehler('shading block: gain 0')
     return g, xs, ys
 
 
@@ -318,7 +318,7 @@ def spline_werte(xk, yk, xq):
 
 
 def flaeche(grid, xs, ys, xq, yq):
-    """Bikubischer natuerlicher Spline (erst Zeilen, dann Spalten) -> Werte [y][x]."""
+    """Bicubic natural spline (rows first, then columns) -> values [y][x]."""
     zw = [spline_werte(xs, grid[j], xq) for j in range(len(ys))]
     sp = [spline_werte(ys, [zw[j][i] for j in range(len(ys))], yq) for i in range(len(xq))]
     return [[sp[i][j] for i in range(len(xq))] for j in range(len(yq))]
@@ -377,13 +377,13 @@ def empfindlichkeit(gold, modul):
 
 
 def exemplar(sensor, d, daten):
-    """EEPROM-Inhalt (Seriennummer genullt) -> (source, {Algorithmus: {Schluessel: Wert}})."""
+    """EEPROM content (serial number zeroed) -> (source, {algorithm: {key: value}})."""
     s, f = SENSOREN[sensor], daten['sensoren'][sensor]
     if len(d) < s['laenge']:
-        raise Fehler('EEPROM zu kurz (%d B)' % len(d))
+        raise Fehler('EEPROM too short (%d B)' % len(d))
     d = d[:s['laenge']]
     block(d, s['awb'], AWB_LAENGE, 'AWB')
-    lsc = block(d, s['lsc'], LSC_LAENGE, 'Schattierung')
+    lsc = block(d, s['lsc'], LSC_LAENGE, 'shading')
     gold, modul = awb_felder(d, s['awb'])
     awb = {'colourGains': farbkurve({int(ct): tuple(v) for ct, v in f['ccm_anker']}, gold, modul)}
     if s['sensitivity']:
@@ -400,7 +400,7 @@ def lichtart_ct(z, o):
     u, v = be16(z, o + 2) / 1e5, be16(z, o + 4) / 1e5
     n = 6 * u - 16 * v + 12
     if not u or not v or n <= 0:
-        raise Fehler('Lichtart u\'v\' (%.4f, %.4f) unbrauchbar' % (u, v))
+        raise Fehler('illuminant u\'v\' (%.4f, %.4f) unusable' % (u, v))
     x, y = 9 * u / n, 4 * v / n
     m = (x - 0.3320) / (0.1858 - y)
     return 449 * m ** 3 + 3525 * m ** 2 + 6823.3 * m + 5520.33
@@ -418,9 +418,9 @@ def exemplar_otp(sensor, zellen, daten):
             ct = lichtart_ct(zellen[s['lichtart'][0]], s['lichtart'][1])
             goldpunkt = GOLDPUNKT_CT[0] <= ct <= GOLDPUNKT_CT[1]
             if not goldpunkt:
-                warnungen.append('Lichtart des OTP bei %d K, Farbkurve ohne Golden-Punkt' % ct)
+                warnungen.append('illuminant of the OTP at %d K, colour curve without the golden point' % ct)
         except (Fehler, ZeroDivisionError) as e:
-            warnungen.append('Farbkurve ohne Golden-Punkt (%s)' % e)
+            warnungen.append('colour curve without the golden point (%s)' % e)
     alg = {'Awb': {'colourGains': farbkurve({int(ct): tuple(v) for ct, v in f['ccm_anker']}, gold, modul,
                                             goldpunkt=goldpunkt)}}
     if s['lsc']:
@@ -428,7 +428,7 @@ def exemplar_otp(sensor, zellen, daten):
             alg['LensShadingCorrection'] = lsc_gitter(lsc_otp(zellen['lsc']), f['lsc_bild'], f['lsc_nativ'],
                                                       s['kanal'])
         except (Fehler, struct.error, ValueError, ZeroDivisionError) as e:
-            warnungen.append('Schattierung vom Bezugsmodul (%s)' % e)
+            warnungen.append('shading of the reference module (%s)' % e)
     h = hashlib.sha256()
     for name in sorted(zellen):         # only AWB, illuminant and shading, no module data (serial number)
         h.update(zellen[name])
@@ -443,8 +443,8 @@ def zahlen(v):
 
 
 def yaml_text(sensor, source, alg):
-    herkunft = 'Modul-EEPROM' if SENSOREN[sensor]['quelle'] == 'eeprom' else 'Sensor-OTP'
-    z = ['# Kalibrierung des Kameramoduls %s (Exemplar), erzeugt von kamera-exemplar aus dem %s' % (sensor, herkunft),
+    herkunft = 'module EEPROM' if SENSOREN[sensor]['quelle'] == 'eeprom' else 'sensor OTP'
+    z = ['# Calibration of the camera module %s (this unit), written by kamera-exemplar from the %s' % (sensor, herkunft),
          'version: 1', 'source: %s' % source, 'algorithms:', '  - Awb:', '      colourGains:']
     for p in alg['Awb']['colourGains']:
         z += ['        - ct: %d' % p['ct'], '          gains: [%s]' % zahlen(p['gains'])]
@@ -495,27 +495,27 @@ def loeschen(pfad):
 
 
 def main():
-    ap = argparse.ArgumentParser(description='Kalibrierung der Kameramodule (EEPROM) -> <sensor>-unit.yaml fuer '
+    ap = argparse.ArgumentParser(description='Calibration of the camera modules (EEPROM) -> <sensor>-unit.yaml for '
                                  'libcamera (mtkisp50)')
-    ap.add_argument('--ziel', default=ZIEL, help='Ablage der Exemplar-Dateien (Standard %(default)s)')
-    ap.add_argument('--daten', default=DATEN, help='feste Eingaben aus den Stock-Daten (Standard %(default)s)')
-    ap.add_argument('--eeprom', action='append', default=[], metavar='SENSOR=DATEI',
-                    help='EEPROM-Abzug statt nvmem lesen (Test; OTP-Sensoren: Verzeichnis mit Zelldateien); nur die '
-                    'genannten Sensoren')
+    ap.add_argument('--ziel', default=ZIEL, help='folder of the unit files (default %(default)s)')
+    ap.add_argument('--daten', default=DATEN, help='fixed inputs from the stock data (default %(default)s)')
+    ap.add_argument('--eeprom', action='append', default=[], metavar='SENSOR=FILE',
+                    help='read an EEPROM dump instead of nvmem (test; OTP sensors: directory with cell files); only the '
+                    'sensors named')
     ap.add_argument('--sensor', choices=sorted(SENSOREN),
-                    help='nur dieser Sensor (ohne: die Sensoren mit Modul-EEPROM)')
-    ap.add_argument('--warten', type=float, default=10.0, help='hoechstens so lange auf nvmem warten (s)')
+                    help='only this sensor (without: the sensors with a module EEPROM)')
+    ap.add_argument('--warten', type=float, default=10.0, help='wait at most this long for nvmem (s)')
     a = ap.parse_args()
     abzug = {}
     for x in a.eeprom:
         s, _, p = x.partition('=')
         if s not in SENSOREN or not p:
-            ap.error('--eeprom %s: SENSOR=DATEI mit SENSOR aus %s' % (x, ', '.join(SENSOREN)))
+            ap.error('--eeprom %s: SENSOR=FILE with SENSOR out of %s' % (x, ', '.join(SENSOREN)))
         abzug[s] = p
     try:
         daten = json.load(open(a.daten))
         if daten.get('format') != 1:
-            raise Fehler('Format %r unbekannt' % daten.get('format'))
+            raise Fehler('unknown format %r' % daten.get('format'))
     except (OSError, ValueError, Fehler) as e:
         daten = None
         grund = '%s: %s' % (a.daten, e)
@@ -539,7 +539,7 @@ def main():
                 except OSError as e:
                     if e.errno != errno.EBUSY:
                         raise
-                    meldung(4, '%s: Sensor im Betrieb, OTP nicht lesbar; Exemplar-Datei bleibt wie sie ist' % sensor)
+                    meldung(4, '%s: sensor in use, OTP not readable; the unit file stays as it is' % sensor)
                     continue
                 source, alg, warnung = exemplar_otp(sensor, zellen, daten)
                 if warnung:
@@ -548,13 +548,13 @@ def main():
                 quelle = abzug.get(sensor) or nvmem_suchen(sensor, a.warten)
                 source, alg = exemplar(sensor, lesen(quelle, SENSOREN[sensor]['laenge']), daten)
             neu = schreiben(ziel, yaml_text(sensor, source, alg))
-            meldung(6, '%s: %s %s (source %s)' % (sensor, ziel, 'geschrieben' if neu else 'unveraendert',
+            meldung(6, '%s: %s %s (source %s)' % (sensor, ziel, 'written' if neu else 'unchanged',
                                                      source[:16]))
         except (Fehler, OSError, ValueError, KeyError, struct.error) as e:
             fehler += 1
             weg = loeschen(ziel)
-            meldung(3, '%s: keine Exemplar-Datei (%s)%s; Kamera laeuft mit dem Bezugsmodul' % (
-                sensor, e, ', alte Datei geloescht' if weg else ''))
+            meldung(3, '%s: no unit file (%s)%s; the camera runs with the reference module' % (
+                sensor, e, ', old file deleted' if weg else ''))
     return 1 if fehler else 0
 
 

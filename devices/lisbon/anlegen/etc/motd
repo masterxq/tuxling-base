@@ -1,6 +1,6 @@
 
-lisbon (Moto G60s) - Mobian (/mobian im Rootfs: Bereich des eigenen Slots in super oder userdata)
-  lisbon-status                      Uebersicht fuer die Abnahme (Start, Profil, Anzeige/GPU, Funk)
-  lisbon-profil status|liste|setze   Startprofile und Themen
-  /var/log/lisbon-initramfs.log      Protokoll des initramfs
+lisbon (Moto G60s) - Mobian (/mobian in the rootfs: area of its own slot in super or userdata)
+  lisbon-status                      overview (boot, profile, display/GPU, radio)
+  lisbon-profil status|liste|setze   boot profiles and themes
+  /var/log/lisbon-initramfs.log      initramfs log
 

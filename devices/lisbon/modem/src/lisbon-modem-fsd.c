@@ -1261,7 +1261,7 @@ int main(int argc, char **argv)
 	signal(SIGPIPE, SIG_IGN);
 	if (access(root, F_OK)) {
 		logm("copy root %s missing (lisbon-modem-nvcopy)", root);
-		fprintf(stderr, "lisbon-modem-fsd: %s fehlt\n", root);
+		fprintf(stderr, "lisbon-modem-fsd: %s missing\n", root);
 		return 1;
 	}
 	fs_fd = open(devpath, O_RDWR);

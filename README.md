@@ -45,9 +45,8 @@ Configuration is shipped below `/usr`; files that programs only read in `/etc` a
 user stays and everything else follows the package.
 
 Many names of files, folders and commands are German (`themen`, `profile`, `fingerabdruck`); they are part of
-interfaces and stay. The messages of the scripts and programs, and the few texts they show to the user, are German so
-far. Comments refer to `docs/<topic>.md`: this documentation, the image build and the tests that use
-the initramfs and the installer folders are part of the tuxling image repository, which is not public yet.
+interfaces and stay, as do subcommands and the keys of `key=value` output. Messages are English. Comments refer to
+`docs/<topic>.md`: this documentation, the image build and the tests that use the initramfs and the installer folders are part of the tuxling image repository, which is not public yet.
 
 ## Build
 ```sh

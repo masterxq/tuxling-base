@@ -54,7 +54,7 @@ partition() {
 # source -> block device for debugfs, result in $QUELLE
 quelle() {
 	QUELLE=$(partition "$1") && return 0
-	log "Quelle $1: keine Partition $1"; return 1
+	log "source $1: no partition $1"; return 1
 }
 
 [ "$MODUS" = --zeige ] || mkdir -p "$ZIEL" "$(dirname "$STAND")"
@@ -71,15 +71,15 @@ for q in $(eintraege | awk '{print $1}' | sort -u); do
 		[ "$MODUS" != --neu ] && [ -s "$ZIEL/$z" ] && continue
 		rm -f "$TMP/$i"
 		debugfs -c -R "dump $p $TMP/$i" "$QUELLE" >/dev/null 2>&1
-		[ -s "$TMP/$i" ] || { log "$q:$p fehlt"; fehler=$((fehler + 1)); continue; }
+		[ -s "$TMP/$i" ] || { log "$q:$p missing"; fehler=$((fehler + 1)); continue; }
 		if [ -n "${b:-}" ]; then head -c "$b" "$TMP/$i" > "$TMP/$i.k" && mv "$TMP/$i.k" "$TMP/$i"; fi
 		mkdir -p "$(dirname "$ZIEL/$z")"
 		install -m 644 "$TMP/$i" "$ZIEL/$z.neu" && mv "$ZIEL/$z.neu" "$ZIEL/$z" || { fehler=$((fehler + 1)); continue; }
 		neu=$((neu + 1))
-		log "$z ($(stat -c %s "$ZIEL/$z") Bytes) aus $q"
+		log "$z ($(stat -c %s "$ZIEL/$z") bytes) from $q"
 	done < "$TMP/liste"
 done
 [ "$MODUS" = --zeige ] && exit 0
 [ $fehler = 0 ] && pruefsumme > "$STAND"
-log "$neu Dateien geholt, $fehler Fehler"
+log "$neu files fetched, $fehler errors"
 [ $fehler = 0 ]

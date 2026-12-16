@@ -14,7 +14,7 @@ case "$name" in
 		eval "$(/usr/lib/tuxling/usb-netz)"
 		name=$NAME
 		echo "$name" > /etc/hostname.neu && mv /etc/hostname.neu /etc/hostname
-		echo "Rechnername $name gesetzt" ;;
+		echo "host name $name set" ;;
 esac
 [ "$(cat /proc/sys/kernel/hostname)" = "$name" ] || echo "$name" > /proc/sys/kernel/hostname
 if [ -f /etc/hosts ] && ! grep -q -E "^127\.0\.1\.1[[:space:]]+$name([[:space:]]|\$)" /etc/hosts; then

@@ -22,14 +22,14 @@ int main(int argc, char **argv)
 	int fd;
 
 	if (argc < 2 || argc > 3) {
-		fprintf(stderr, "Aufruf: %s <adresse> [anzahl]\n", argv[0]);
+		fprintf(stderr, "usage: %s <address> [count]\n", argv[0]);
 		return 2;
 	}
 	addr = strtoul(argv[1], NULL, 0);
 	if (argc == 3)
 		n = strtoul(argv[2], NULL, 0);
 	if ((addr & 3) || n < 1 || n > 1024) {
-		fprintf(stderr, "lisbon-peek: Adresse muss 4-Byte-ausgerichtet sein, anzahl 1..1024\n");
+		fprintf(stderr, "lisbon-peek: the address has to be aligned to 4 bytes, count 1..1024\n");
 		return 2;
 	}
 	fd = open("/dev/mem", O_RDONLY | O_SYNC);

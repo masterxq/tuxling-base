@@ -1599,7 +1599,7 @@ int main(int argc, char **argv)
 		return cmd_bootmode(argv[2]);
 	if (argc >= 3 && !strcmp(argv[1], "dump"))
 		return cmd_dump(argv[2], argc >= 5 && !strcmp(argv[3], "-x") ? atoi(argv[4]) : -1);
-	fprintf(stderr, "Aufruf: %s info | run [Optionen] | mark TEXT | bootmode 0|1|2 | dump DATEI [-x PUFFER]\n",
+	fprintf(stderr, "usage: %s info | run [options] | mark TEXT | bootmode 0|1|2 | dump FILE [-x BUFFER]\n",
 		argv[0]);
 	return 2;
 }

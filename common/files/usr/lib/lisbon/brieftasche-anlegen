@@ -74,5 +74,5 @@ except ProcessLookupError:
 proz.wait()
 
 if not ok:
-    print("Brieftasche nicht angelegt", file=sys.stderr)
+    print("wallet not created", file=sys.stderr)
     sys.exit(1)

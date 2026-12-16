@@ -64,12 +64,12 @@ class Lampe:
 			an = self.lesen("brightness") == 0
 			self.setzen(self.lesen("max_brightness") if an else 0)
 		except (OSError, ValueError, subprocess.CalledProcessError) as e:
-			log("Taschenlampe %s: %s" % (self.led, e))
+			log("torch %s: %s" % (self.led, e))
 			return
-		log("Taschenlampe %s" % ("an" if an else "aus"))
+		log("torch %s" % ("on" if an else "off"))
 		if an and self.halter is None:
 			self.halter = subprocess.Popen(["systemd-inhibit", "--what=sleep", "--who=lisbon-gesten",
-							"--why=Taschenlampe", "--mode=block", "sleep", "infinity"],
+							"--why=torch", "--mode=block", "sleep", "infinity"],
 						       stdin=subprocess.DEVNULL)
 		elif not an:
 			self.freigeben()
@@ -85,7 +85,7 @@ class Lampe:
 		if self.halter is not None:
 			try:
 				if self.lesen("brightness") == 0:
-					log("Taschenlampe anderswo ausgeschaltet")
+					log("torch switched off elsewhere")
 					self.freigeben()
 			except (OSError, ValueError):
 				self.freigeben()
@@ -123,7 +123,7 @@ def main():
 			except OSError:
 				data = b""
 			if not data:
-				log("%s weg" % fds[fd])
+				log("%s gone" % fds[fd])
 				os.close(fd)
 				del fds[fd]
 				continue
@@ -135,7 +135,7 @@ def main():
 				elif typ == EV_MSC and code == MSC_RAW:
 					roh = wert
 				elif typ == EV_SYN and geste is not None:
-					log("Geste %d (%d)" % (geste, roh))
+					log("gesture %d (%d)" % (geste, roh))
 					if geste == TYPE_CHOPCHOP:
 						aktion = "lampe"
 					geste = None
@@ -150,7 +150,7 @@ def main():
 				if aktion == "lampe":
 					lampe.schalten()
 				else:
-					log("Kamera: %s" % args.kamera)
+					log("camera: %s" % args.kamera)
 					kinder.append(subprocess.Popen(["kioclient", "exec", args.kamera],
 								       stdin=subprocess.DEVNULL))
 

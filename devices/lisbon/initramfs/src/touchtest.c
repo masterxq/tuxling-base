@@ -151,7 +151,7 @@ int main(int argc, char **argv)
 		case 'n': part = optarg; break;
 		case 'q': quiet = 1; break;
 		default:
-			fprintf(stderr, "usage: %s [-t sekunden] [-n name] [-q]\n", argv[0]);
+			fprintf(stderr, "usage: %s [-t seconds] [-n name] [-q]\n", argv[0]);
 			return 2;
 		}
 	}
@@ -159,7 +159,7 @@ int main(int argc, char **argv)
 
 	fd = find_dev(part, path, sizeof(path), name, sizeof(name));
 	if (fd < 0) {
-		klog("step=touch-test FEHLER kein Eingabegeraet mit '%s'", part);
+		klog("step=touch-test ERROR no input device with '%s'", part);
 		return 1;
 	}
 	memset(&ax, 0, sizeof(ax));
@@ -169,7 +169,7 @@ int main(int argc, char **argv)
 	fb_open(&fb);
 	klog("step=touch-test dev=%s name=\"%s\" x=%d..%d y=%d..%d fb=%s",
 	     path, name, ax.minimum, ax.maximum, ay.minimum, ay.maximum,
-	     fb.mem ? "ja" : "nein");
+	     fb.mem ? "yes" : "no");
 
 	for (i = 0; i < SLOTS; i++)
 		id[i] = -1, x[i] = y[i] = 0;
@@ -189,7 +189,7 @@ int main(int argc, char **argv)
 		if (n < 0) {
 			if (errno == EAGAIN)
 				continue;
-			klog("step=touch-test FEHLER read %s", strerror(errno));
+			klog("step=touch-test ERROR read %s", strerror(errno));
 			return 1;
 		}
 		for (k = 0; k < n / (ssize_t)sizeof(ev[0]); k++) {
@@ -242,7 +242,7 @@ int main(int argc, char **argv)
 		}
 	}
 
-	klog("step=touch-summary berichte=%ld beruehrungen=%ld events=%ld max_finger=%d x=%d..%d y=%d..%d",
+	klog("step=touch-summary reports=%ld touches=%ld events=%ld max_finger=%d x=%d..%d y=%d..%d",
 	     reports, downs, events, maxfingers, maxx < 0 ? 0 : minx, maxx, maxy < 0 ? 0 : miny, maxy);
 	return 0;
 }

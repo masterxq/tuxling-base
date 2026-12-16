@@ -16,20 +16,20 @@ for b in /sys/class/backlight/*; do
 	[ -w "$b/brightness" ] && BL=$b && break
 done
 if [ -z "$BL" ]; then
-	echo "lisbon-backlight: kein Backlight-Geraet unter /sys/class/backlight (4.14-Kernel oder Treiber fehlt)" >&2
+	echo "lisbon-backlight: no backlight device below /sys/class/backlight (driver missing)" >&2
 	exit 1
 fi
 MAX=$(cat "$BL/max_brightness")
 show() {
-	echo "$(basename "$BL"): soll $(cat "$BL/brightness"), ist $(cat "$BL/actual_brightness" 2>/dev/null || echo ?), max $MAX"
+	echo "$(basename "$BL"): set $(cat "$BL/brightness"), actual $(cat "$BL/actual_brightness" 2>/dev/null || echo ?), max $MAX"
 }
 case "$1" in
 	"") show; exit 0 ;;
 	--standby) V=0 ;;
 	*%)
 		P=${1%\%}
-		case "$P" in ''|*[!0-9]*) echo "lisbon-backlight: Prozent muss eine ganze Zahl sein" >&2; exit 2 ;; esac
-		[ "$P" -ge 1 ] && [ "$P" -le 100 ] || { echo "lisbon-backlight: Prozent 1..100" >&2; exit 2; }
+		case "$P" in ''|*[!0-9]*) echo "lisbon-backlight: the percentage has to be a whole number" >&2; exit 2 ;; esac
+		[ "$P" -ge 1 ] && [ "$P" -le 100 ] || { echo "lisbon-backlight: percentage 1..100" >&2; exit 2; }
 		V=$(( (P * MAX + 50) / 100 ))
 		[ "$V" -ge 1 ] || V=1
 		;;
@@ -37,7 +37,7 @@ case "$1" in
 	*)
 		V=$1
 		[ "$V" -ge 1 ] && [ "$V" -le "$MAX" ] || {
-			echo "lisbon-backlight: Wert 1..$MAX (0 nur mit --standby)" >&2; exit 2; }
+			echo "lisbon-backlight: value 1..$MAX (0 only with --standby)" >&2; exit 2; }
 		;;
 esac
 echo "$V" > "$BL/brightness" || exit 1

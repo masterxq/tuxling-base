@@ -45,10 +45,10 @@ echo 1 > /proc/sys/kernel/softlockup_panic 2>/dev/null
 echo 1 > /proc/sys/kernel/hardlockup_panic 2>/dev/null
 i=0
 while [ ! -c /dev/watchdog ] && [ $i -lt 20 ]; do usleep 100000; i=$((i + 1)); done
-if [ -c /dev/watchdog ] && watchdog -T 30 -t 5 /dev/watchdog; then log "watchdog 30 s"; else log "FEHLER watchdog"; fi
+if [ -c /dev/watchdog ] && watchdog -T 30 -t 5 /dev/watchdog; then log "watchdog 30 s"; else log "ERROR watchdog"; fi
 
 # gadget modules in load order (dependencies first), from the build
-while read -r m; do insmod /lib/modules/$m 2>>$LOG || log "FEHLER insmod $m"; done < /lib/modules/reihenfolge
+while read -r m; do insmod /lib/modules/$m 2>>$LOG || log "ERROR insmod $m"; done < /lib/modules/reihenfolge
 mount -t configfs configfs /sys/kernel/config 2>/dev/null
 
 # UFS: wait for the partition table (asynchronous scan), then everything read-only
@@ -107,11 +107,11 @@ if gadget; then
 		log "usb $UDC fastboot pid=$FBPID"
 		tty "USB    fastboot ready (serial number as in the bootloader)"
 	else
-		log "FEHLER usb: kein UDC"
+		log "ERROR usb: no UDC"
 		tty "USB    ERROR: no UDC"
 	fi
 else
-	log "FEHLER gadget"
+	log "ERROR gadget"
 	tty "USB    ERROR: gadget not created"
 fi
 tty "The phone waits for tuxling-installer on the PC."
@@ -145,12 +145,12 @@ if [ "$LEERLAUF" -gt 0 ]; then
 		while sleep 60; do
 			helfer_laeuft && touch $AKTIV
 			[ $(($(date +%s) - $(stat -c %Y $AKTIV 2>/dev/null || echo 0))) -lt "$LEERLAUF" ] && continue
-			log "leerlauf ${LEERLAUF} s ohne Anfrage: Neustart"
+			log "idle for ${LEERLAUF} s without a request: restarting"
 			sync
 			reboot -f
 		done
 	) &
-	log "leerlauf ${LEERLAUF} s"
+	log "idle limit ${LEERLAUF} s"
 fi
 
 # without the USB function there is nothing to serve; init must not end
@@ -159,7 +159,7 @@ fi
 # so the gadget is unbound and bound again)
 while true; do
 	wait $FBPID 2>/dev/null
-	log "lisbon-fastboot beendet, Neustart"
+	log "lisbon-fastboot ended, restarting"
 	sleep 1
 	echo "" > $G/UDC 2>/dev/null
 	fastboot_start

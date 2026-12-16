@@ -8,14 +8,14 @@
 # was. Taken over from an old system (a clean installation creates the file system anew first): /home, /root, the SSH host keys and ERHALT_PFADE (folders are
 # merged into those of the archive, files replace those of the archive). Firmware extracted by droid-juicer is not
 # taken over: droid-juicer runs again on the first start and takes it from the partitions.
-# Output on stdout; on failure the last line is "FEHLER: <grund>", exit code 1.
+# Output on stdout; on failure the last line is "ERROR: <reason>", exit code 1.
 set -u
 W=${1:-}
 [ -n "$W" ] && [ -d "$W" ] || { echo "enchilada-einspielen <wurzel> < rootfs.tar.gz" >&2; exit 2; }
 ERHALT_PFADE="etc/machine-id etc/default/tuxling-sim etc/NetworkManager/system-connections
 	var/lib/NetworkManager/NetworkManager.state var/lib/systemd/rfkill var/lib/bluetooth var/lib/vigil"
 N=$W/tuxling-neu
-stirb() { echo "FEHLER: $*"; exit 1; }
+stirb() { echo "ERROR: $*"; exit 1; }
 platz() { df -k "$W" | awk 'NR == 2 {printf "%d MiB free", $4 / 1024}'; }
 
 rm -rf "$N"; mkdir "$N" || stirb "$N cannot be created"

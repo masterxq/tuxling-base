@@ -96,7 +96,7 @@ static void dec(uint32_t v)
 
 static __attribute__((noreturn)) void die(const char *s, int rc)
 {
-	out("lisbon-pmic: FEHLER ");
+	out("lisbon-pmic: ERROR ");
 	out(s);
 	out("\n");
 	sc(93, rc, 0, 0);
@@ -117,12 +117,12 @@ static volatile uint32_t *map(unsigned long phys)
 	long fd = sc(56, -100, (long)"/dev/mem", 0x101002 /* O_RDWR|O_SYNC */);
 	long p;
 	if (fd < 0)
-		die("/dev/mem nicht zu oeffnen", 2);
+		die("cannot open /dev/mem", 2);
 	/* PROT_READ|PROT_WRITE, MAP_SHARED */
 	p = sc6(222, 0, 0x1000, 3, 1, fd, phys);
 	sc(57, fd, 0, 0);
 	if (p < 0 && p > -4096)
-		die("mmap auf /dev/mem verweigert", 2);
+		die("mmap of /dev/mem refused", 2);
 	return (volatile uint32_t *)p;
 }
 
@@ -153,10 +153,10 @@ static uint32_t pmic_read(uint32_t adr)
 {
 	uint32_t v;
 	if (wait_fsm(0))
-		die("pwrap nicht bereit (lesen)", 3);
+		die("pwrap not ready (read)", 3);
 	wr(pw, WACS2_CMD, (adr >> 1) << 16);
 	if (wait_fsm(6))
-		die("pwrap liefert keine Daten", 3);
+		die("pwrap delivers no data", 3);
 	v = rd(pw, WACS2_RDATA) & 0xffff;
 	wr(pw, WACS2_VLDCLR, 1);
 	return v;
@@ -165,10 +165,10 @@ static uint32_t pmic_read(uint32_t adr)
 static void pmic_write(uint32_t adr, uint32_t val)
 {
 	if (wait_fsm(0))
-		die("pwrap nicht bereit (schreiben)", 3);
+		die("pwrap not ready (write)", 3);
 	wr(pw, WACS2_CMD, (1u << 31) | ((adr >> 1) << 16) | (val & 0xffff));
 	if (wait_fsm(0))
-		die("pwrap Schreibbefehl haengt", 3);
+		die("pwrap write command hangs", 3);
 }
 
 static void rtc_trigger(void)
@@ -180,7 +180,7 @@ static void rtc_trigger(void)
 			return;
 		delay_us(100);
 	}
-	die("RTC CBUSY bleibt gesetzt", 4);
+	die("RTC CBUSY stays set", 4);
 }
 
 static void line(const char *name, uint32_t adr)
@@ -242,21 +242,21 @@ static int set_fastboot(int on)
 	pmic_write(RTC_PROT, 0x9136);
 	rtc_trigger();
 	p = pmic_read(RTC_PDN1);
-	out("PDN1 vorher  ");
+	out("PDN1 before  ");
 	hex(p, 4);
 	out("\n");
 	p = on ? (p | PDN1_FASTBOOT) : (p & ~PDN1_FASTBOOT);
 	pmic_write(RTC_PDN1, p);
 	rtc_trigger();
 	p = pmic_read(RTC_PDN1);
-	out("PDN1 nachher ");
+	out("PDN1 after   ");
 	hex(p, 4);
 	out("\n");
 	if (!!(p & PDN1_FASTBOOT) != on) {
-		out("lisbon-pmic: Bit 13 hat NICHT den gewuenschten Wert (Schreibzugriff gesperrt?)\n");
+		out("lisbon-pmic: bit 13 does NOT have the wanted value (write access blocked?)\n");
 		return 5;
 	}
-	out(on ? "fastboot-Bit gesetzt\n" : "fastboot-Bit geloescht\n");
+	out(on ? "fastboot bit set\n" : "fastboot bit cleared\n");
 	return 0;
 }
 
@@ -268,19 +268,19 @@ static int run(int argc, char **argv)
 
 	if (!streq(cmd, "status") && !streq(cmd, "fastboot") && !streq(cmd, "clear") &&
 	    !streq(cmd, "reboot-bootloader")) {
-		out("Aufruf: lisbon-pmic status|fastboot|clear|reboot-bootloader\n");
+		out("usage: lisbon-pmic status|fastboot|clear|reboot-bootloader\n");
 		return 2;
 	}
 	pw = map(PWRAP_BASE);
 	rgu = map(TOPRGU_BASE);
 	if (!(rd(pw, WACS2_EN) & 1))
-		die("pwrap WACS2 nicht freigeschaltet", 3);
+		die("pwrap WACS2 not enabled", 3);
 	id = pmic_read(MT6359_SWCID);
 	if ((id >> 8) != 0x59) {
 		out("SWCID ");
 		hex(id, 4);
 		out("\n");
-		die("kein MT6359 hinter pwrap - Abbruch ohne Schreibzugriff", 3);
+		die("no MT6359 behind pwrap - stopped without a write access", 3);
 	}
 	if (streq(cmd, "status")) {
 		status();
@@ -291,14 +291,14 @@ static int run(int argc, char **argv)
 	} else if (streq(cmd, "reboot-bootloader")) {
 		rc = set_fastboot(1);
 		if (rc == 0) {
-			out("Neustart in 1 s (normaler Watchdog-Neustart, lk soll fastboot zeigen)\n");
+			out("restart in 1 s (normal watchdog restart, lk is to show fastboot)\n");
 			sc(81, 0, 0, 0);
 			delay_us(1000000);
 			sc6(142, 0xfee1dead, 672274793, 0x01234567 /* RESTART */, 0, 0, 0);
-			die("reboot-Syscall zurueckgekehrt", 6);
+			die("the reboot syscall returned", 6);
 		}
 	} else {
-		out("Aufruf: lisbon-pmic status|fastboot|clear|reboot-bootloader\n");
+		out("usage: lisbon-pmic status|fastboot|clear|reboot-bootloader\n");
 		rc = 2;
 	}
 	return rc;

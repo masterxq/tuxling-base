@@ -1,6 +1,6 @@
 [Unit]
 Description=lisbon: make the other slot (Android) active in the bootloader and restart
-# Gestartet von "Android starten" (/usr/lib/lisbon/android-starten, App-Uebersicht). Die polkit-Regel
+# Started by "Start Android" (/usr/lib/lisbon/android-starten, app overview). The polkit rule
 # /usr/share/polkit-1/rules.d/50-lisbon-android-starten.rules allows the start without a password only to the user
 # mobian in an active local session and only for this unit. Output to /run/lisbon-android-starten.log
 # (the app shows it on an error), backup of the 32 bytes below /var/lib/lisbon/. Restart only on success.

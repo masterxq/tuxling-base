@@ -20,7 +20,7 @@ LAUFZEIT=${LISBON_MARKBOOT_LAUFZEIT:-300}
 case " $(cat /proc/cmdline) " in
 *" androidboot.slot_suffix=_a "*) S=a ;;
 *" androidboot.slot_suffix=_b "*) S=b ;;
-*) echo "laufender Slot unbekannt (androidboot.slot_suffix fehlt), nichts markiert"; exit 0 ;;
+*) echo "running slot unknown (androidboot.slot_suffix missing), nothing marked"; exit 0 ;;
 esac
 
 # wait for the end of lisbon-bootok (runs until 30 s after the end of the start)
@@ -28,29 +28,29 @@ n=0
 while :; do
 	s=$(systemctl show -p ActiveState --value lisbon-bootok.service)
 	[ "$s" = inactive ] || [ "$s" = failed ] && break
-	n=$((n + 1)); [ $n -lt 120 ] || { echo "lisbon-bootok nach 10 min nicht fertig, nichts markiert"; exit 0; }
+	n=$((n + 1)); [ $n -lt 120 ] || { echo "lisbon-bootok not finished after 10 min, nothing marked"; exit 0; }
 	sleep 5
 done
 [ "$(systemctl show -p Result --value lisbon-bootok.service)" = success ] \
 	&& [ -n "$(systemctl show -p ExecMainExitTimestamp --value lisbon-bootok.service)" ] \
-	|| { echo "Start nicht als gelungen gemeldet, nichts markiert"; exit 0; }
+	|| { echo "start not reported as successful, nothing marked"; exit 0; }
 
 # deliver the fallback message of the initramfs (if there is one) during the waiting time
 [ ! -x $K ] || $K --notify &
 sleep "$LAUFZEIT"
 
-[ -b $M ] || { echo "Partition misc nicht gefunden, nichts markiert"; exit 0; }
+[ -b $M ] || { echo "partition misc not found, nothing marked"; exit 0; }
 st=$($B status $M) || { echo "$st"; exit 1; }
 rc=0
-if ! echo "$st" | grep -q "^aktiver suffix: _$S "; then
-	echo "aktiver Slot ist nicht der laufende ($S), nichts markiert"
-elif echo "$st" | grep -q "^slot $S: .* erfolgreich=1 "; then
-	echo "Slot $S ist schon markiert"
+if ! echo "$st" | grep -q "^active suffix: _$S "; then
+	echo "the active slot is not the running one ($S), nothing marked"
+elif echo "$st" | grep -q "^slot $S: .* successful=1 "; then
+	echo "slot $S is marked already"
 else
 	# Write protection: the initramfs sets the drive and every partition read-only one by one. For the write
 	# open both switches (the other partitions keep their own) and close them again afterwards.
 	T=$(readlink -f $M); G=/dev/$(basename "$(dirname "$(readlink -f /sys/class/block/${T#/dev/})")")
-	[ -b "$G" ] || { echo "Laufwerk zu $T nicht gefunden, nichts markiert"; exit 1; }
+	[ -b "$G" ] || { echo "drive of $T not found, nothing marked"; exit 1; }
 	rg=$(blockdev --getro $G); rt=$(cat /sys/class/block/${T#/dev/}/ro)
 	[ "$rg" = 0 ] || blockdev --setrw $G
 	[ "$rt" = 0 ] || blockdev --setrw $T

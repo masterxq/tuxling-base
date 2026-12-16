@@ -21,16 +21,16 @@ TMP=/run/lisbon-modem-nvcopy
 LOG=/var/lib/lisbon-modem/nvcopy.log
 MODE=${1:-}
 
-err() { echo "lisbon-modem-nvcopy: FEHLER: $*" >&2; exit 1; }
+err() { echo "lisbon-modem-nvcopy: ERROR: $*" >&2; exit 1; }
 say() { echo "$*" | tee -a $LOG; }
 
-[ "$(id -u)" = 0 ] || err "nur als root"
+[ "$(id -u)" = 0 ] || err "only as root"
 mkdir -p /var/lib/lisbon-modem
 case "$MODE" in
 	""|--neu|--pruefen) ;;
 	*) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
-if [ -e $NV ] && [ "$MODE" = "" ]; then err "$NV existiert schon (--neu legt sie neu an)"; fi
+if [ -e $NV ] && [ "$MODE" = "" ]; then err "$NV exists already (--neu creates it anew)"; fi
 
 dev_of() {	# dev_of <partition> -> /dev/sdXN (GPT-Name PARTNAME)
 	for u in /sys/class/block/*/uevent; do
@@ -47,18 +47,18 @@ ro_of() { cat "/sys/class/block/${1#/dev/}/ro" 2>/dev/null; }
 say "=== $(date -Iseconds) lisbon-modem-nvcopy ${MODE:-}"
 PARTS="nvdata nvcfg protect1 protect2 nvram"
 for p in $PARTS; do
-	d=$(dev_of $p) || err "Partition $p nicht gefunden"
-	[ "$(ro_of "$d")" = 1 ] || err "$p ($d) ist nicht schreibgeschuetzt (ro=$(ro_of "$d")); Abbruch ohne Zugriff"
+	d=$(dev_of $p) || err "partition $p not found"
+	[ "$(ro_of "$d")" = 1 ] || err "$p ($d) is not write-protected (ro=$(ro_of "$d")); stopped without access"
 	sum=$(sha256sum "$d" | cut -d' ' -f1)
 	eval "SUM_$p=$sum"
-	say "vorher $p $d ro=1 sha256=$sum"
+	say "before $p $d ro=1 sha256=$sum"
 done
 [ "$MODE" = --pruefen ] && exit 0
 
 if [ -e $NV ]; then
 	alt=$NV.alt-$(date +%Y%m%d%H%M%S)
-	mv $NV "$alt" || err "kann $NV nicht verschieben"
-	say "alte Kopie -> $alt"
+	mv $NV "$alt" || err "cannot move $NV"
+	say "old copy -> $alt"
 fi
 mkdir -p $TMP $NV.neu
 fail=0
@@ -67,18 +67,18 @@ for map in nvdata:nvdata nvcfg:nvcfg protect1:protect_f protect2:protect_s; do
 	d=$(dev_of $p)
 	mkdir -p $TMP/$p $NV.neu/$dst
 	if ! mount -t ext4 -o ro,noload "$d" $TMP/$p; then
-		say "FEHLER: mount -o ro,noload $p"; fail=1; continue
+		say "ERROR: mount -o ro,noload $p"; fail=1; continue
 	fi
 	# copy the content with modes and times (the source stays unchanged, mounted read-only)
-	cp -a $TMP/$p/. $NV.neu/$dst/ || { say "FEHLER: Kopie $p"; fail=1; }
+	cp -a $TMP/$p/. $NV.neu/$dst/ || { say "ERROR: copy of $p"; fail=1; }
 	n=$(find $NV.neu/$dst -type f | wc -l)
 	b=$(du -sk $NV.neu/$dst | cut -f1)
-	umount $TMP/$p || { say "FEHLER: umount $p"; fail=1; }
-	say "kopiert $p -> nv/$dst: $n Dateien, $b KiB"
+	umount $TMP/$p || { say "ERROR: umount $p"; fail=1; }
+	say "copied $p -> nv/$dst: $n files, $b KiB"
 done
 d=$(dev_of nvram)
-dd if="$d" of=$NV.neu/nvram.img bs=1M 2>/dev/null || { say "FEHLER: dd nvram"; fail=1; }
-say "kopiert nvram -> nv/nvram.img: $(du -k $NV.neu/nvram.img | cut -f1) KiB"
+dd if="$d" of=$NV.neu/nvram.img bs=1M 2>/dev/null || { say "ERROR: dd nvram"; fail=1; }
+say "copied nvram -> nv/nvram.img: $(du -k $NV.neu/nvram.img | cut -f1) KiB"
 # create the drives U: and Q: of the modem (Android: /data/vendor/mdlpm, /data/vendor_de/md) empty
 mkdir -p $NV.neu/mdlpm $NV.neu/vendor_de_md
 rmdir $TMP/* $TMP 2>/dev/null
@@ -89,13 +89,13 @@ for p in $PARTS; do
 	sum=$(sha256sum "$d" | cut -d' ' -f1)
 	eval "old=\$SUM_$p"
 	if [ "$sum" = "$old" ]; then
-		say "nachher $p unveraendert (sha256 gleich)"
+		say "afterwards $p unchanged (same sha256)"
 	else
-		say "FEHLER: $p hat sich veraendert ($old -> $sum)"; fail=1
+		say "ERROR: $p has changed ($old -> $sum)"; fail=1
 	fi
 done
-[ $fail = 0 ] || { say "Kopie unvollstaendig, bleibt in $NV.neu"; exit 1; }
+[ $fail = 0 ] || { say "copy incomplete, stays in $NV.neu"; exit 1; }
 chmod 700 $NV.neu
 mv $NV.neu $NV
 (cd $NV && find . -type f | sort | xargs sha256sum) > /var/lib/lisbon-modem/nv-start.sha256
-say "fertig: $NV ($(du -sk $NV | cut -f1) KiB), Pruefsummen der Ausgangskopie: /var/lib/lisbon-modem/nv-start.sha256"
+say "done: $NV ($(du -sk $NV | cut -f1) KiB), checksums of the first copy: /var/lib/lisbon-modem/nv-start.sha256"

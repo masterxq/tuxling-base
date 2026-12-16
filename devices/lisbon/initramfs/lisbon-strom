@@ -9,7 +9,7 @@
 # in_current6_raw * 2.5 mA = IBAT. IBUS = current from the USB cable; IBAT = current into the battery
 # (sign as the ADC gives it, not calibrated on the device). Consumption of the system on the cable is
 # about VBUS * IBUS - charging power; without charging (battery full / online=0) IBUS is the system current.
-# One line per measurement, mean values at the end (the line starts with "mittel").
+# One line per measurement, mean values at the end (the line starts with "mean").
 N=10; I=1; Q=0
 while getopts n:i:q o; do
 	case $o in
@@ -23,9 +23,9 @@ D=""
 for d in /sys/bus/iio/devices/iio:device*; do
 	case "$(cat "$d/name" 2>/dev/null)" in *mt6360*) D=$d; break ;; esac
 done
-[ -n "$D" ] || { echo "lisbon-strom: kein mt6360-adc unter /sys/bus/iio (4.14-Kernel oder Treiber fehlt)" >&2; exit 1; }
+[ -n "$D" ] || { echo "lisbon-strom: no mt6360-adc below /sys/bus/iio (driver missing)" >&2; exit 1; }
 for f in in_voltage1_raw in_current5_raw in_current6_raw; do
-	[ -r "$D/$f" ] || { echo "lisbon-strom: $D/$f fehlt" >&2; exit 1; }
+	[ -r "$D/$f" ] || { echo "lisbon-strom: $D/$f missing" >&2; exit 1; }
 done
 k=0; sv=0; sb=0; sa=0
 while [ $k -lt "$N" ]; do
@@ -35,4 +35,4 @@ while [ $k -lt "$N" ]; do
 	sv=$((sv + vm)); sb=$((sb + bm)); sa=$((sa + am)); k=$((k + 1))
 	[ $k -lt "$N" ] && sleep "$I"
 done
-echo "mittel n=$N vbus_mV=$((sv / N)) ibus_mA=$((sb / N)) ibat_mA=$((sa / N)) p_in_mW=$(( (sv / N) * (sb / N) / 1000 ))"
+echo "mean n=$N vbus_mV=$((sv / N)) ibus_mA=$((sb / N)) ibat_mA=$((sa / N)) p_in_mW=$(( (sv / N) * (sb / N) / 1000 ))"

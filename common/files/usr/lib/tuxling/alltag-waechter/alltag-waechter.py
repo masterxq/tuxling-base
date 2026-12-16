@@ -349,19 +349,19 @@ class Watcher:
                 wdt = "bootstatus " + bootstatus
         info["wdt_status"] = wdt
         if clean_console or (clean_journal and not wdt):
-            self.event("info", "info", "Neustart nach sauberem Herunterfahren", **info)
+            self.event("info", "info", "restart after a clean shutdown", **info)
             return
-        where = "unbekannt"
+        where = "unknown"
         lines = console.splitlines()
         pm = [l for l in lines if re.search(r"PM: suspend (entry|exit)|spm sleep \d+: (enter|woke)", l)]
         if pm and ("enter" in pm[-1] or "entry" in pm[-1]):
-            where = "im Schlaf (letzte SPM-Phase ohne woke)" if "spm sleep" in pm[-1] else "im Schlafübergang"
+            where = "asleep (last SPM phase without woke)" if "spm sleep" in pm[-1] else "in the sleep transition"
         elif pm:
-            where = "wach (nach dem letzten Schlaf)"
+            where = "awake (after the last sleep)"
         elif lines:
-            where = "wach (kein Schlaf seit dem Start)"
+            where = "awake (no sleep since the start)"
         if "failed to come online" in console:
-            where = "im Resume (CPU kam nicht)"
+            where = "in resume (the CPU did not come up)"
         fault = [l for l in lines if KERNEL_FAULT.search(l.split("] ", 1)[-1])]
         if fault:
             where += "; Kernel: " + fault[0].split("] ", 1)[-1][:120]
@@ -376,7 +376,7 @@ class Watcher:
             f.write(tail)
         with open(os.path.join(d, "mbm.txt"), "w") as f:
             f.write("\n".join(mbm) + "\n")
-        self.event("reset", "fehler", "Reset ohne Herunterfahren, " + where, ort=where, ablage=d, **info)
+        self.event("reset", "fehler", "reset without a shutdown, " + where, ort=where, ablage=d, **info)
 
     @staticmethod
     def mbm_abnormal(mbm):
@@ -522,9 +522,9 @@ class Watcher:
             self.capture = {"f": name, "bis": t + 5, "n": 0}
             data["ablage"] = name
         if self.cycle:
-            data["wann"] = "im Schlafübergang"
+            data["wann"] = "in the sleep transition"
         elif self.last_exit is not None and 0 <= t - self.last_exit < 30:
-            data["wann"] = "nach dem Aufwachen"
+            data["wann"] = "after waking up"
         self.recent_crashes.append((t, text))
         self.event("absturz", severity, text, key=key, meldung=msg[:300], **data)
 
@@ -534,11 +534,11 @@ class Watcher:
             return True
         m = KERNEL_WARN.match(msg)
         if m:
-            self.crash("hinweis", "Kernel-Warnung " + m.group(1), "kw:" + m.group(1).split("+")[0], t, wall, msg)
+            self.crash("hinweis", "kernel warning " + m.group(1), "kw:" + m.group(1).split("+")[0], t, wall, msg)
             return True
         m = USER_FAULT.match(msg)
         if m:
-            self.crash("fehler", "Programm abgestürzt: " + m.group(1), "p:" + m.group(1), t, wall, msg)
+            self.crash("fehler", "program crashed: " + m.group(1), "p:" + m.group(1), t, wall, msg)
             return True
         m = re.match(r"PM: suspend entry \((\w+)\)", msg)
         if m:
@@ -546,7 +546,7 @@ class Watcher:
             self.cycle = {"entry_t": t, "entry_wall": wall, "art": m.group(1), "phasen": 0, "irq": None,
                           "abbruch": [], "pd_vorher": self.pd_reason}
             if m.group(1) != "deep":
-                self.event("abbruch", "fehler", "Schlafart " + m.group(1) + " statt deep")
+                self.event("abbruch", "fehler", "sleep type " + m.group(1) + " instead of deep")
             return True
         c = self.cycle
         if msg.startswith("PM: suspend exit"):
@@ -596,19 +596,19 @@ class Watcher:
         if self.capture:
             return  # the trace of a crash, kept in abstuerze/
         if self.cycle:
-            when = "im Schlafübergang"
+            when = "in the sleep transition"
         elif 0 <= t - self.last_abort < 15:
-            when = "nach abgebrochenem Schlaf"
+            when = "after an aborted sleep"
         elif self.last_exit is not None and 0 <= t - self.last_exit < 15:
-            when = "nach dem Aufwachen"
+            when = "after waking up"
         else:
-            when = "wach"
+            when = "awake"
         self.event("fehler", "hinweis", "Kernel: " + msg[:200], key="k:" + template(msg), wann=when)
 
     def on_service(self, msg, t, wall, prio, ident, e):
         if ident == "org_kde_powerdevil" or ident == "powerdevil":
             if "unknown type" in msg:
-                self.event("weckart", "fehler", "PowerDevil: Weckart unbekannt", key="pd-unknown", meldung=msg[:300])
+                self.event("weckart", "fehler", "PowerDevil: kind of wake-up unknown", key="pd-unknown", meldung=msg[:300])
                 return True
             if "did not suspend" in msg or "not carried out" in msg:
                 self.event("abbruch", "hinweis", "PowerDevil: " + msg[:160], key="pd:" + template(msg))
@@ -624,11 +624,11 @@ class Watcher:
             return True
         m = re.search(r"Process \d+ \((.+?)\) of user \d+ (dumped core|terminated abnormally)", msg)
         if ident == "systemd-coredump" and m:
-            self.crash("fehler", "Programm abgestürzt: " + m.group(1), "p:" + m.group(1), t, wall, msg[:3000])
+            self.crash("fehler", "program crashed: " + m.group(1), "p:" + m.group(1), t, wall, msg[:3000])
             return True
         m = re.search(r"KCrash: Application '(.+?)' crashing", msg)
         if m:
-            self.crash("fehler", "Programm abgestürzt: " + m.group(1), "p:" + m.group(1), t, wall, msg)
+            self.crash("fehler", "program crashed: " + m.group(1), "p:" + m.group(1), t, wall, msg)
             return True
         if ident == "systemd-oomd" and "Killed" in msg:
             self.crash("fehler", "systemd-oomd: " + msg[:120], "oomd", t, wall, msg)
@@ -637,12 +637,12 @@ class Watcher:
         m = re.search(r"Main process exited, code=(dumped|killed), status=\d+/(\w+)", msg)
         if ident == "systemd" and m and m.group(2) in CRASH_SIGNALS + ("KILL",):
             sev = "hinweis" if m.group(2) == "KILL" else "fehler"
-            self.crash(sev, "Dienst abgestürzt: %s (SIG%s)" % (unit, m.group(2)), "u:" + unit, t, wall, msg)
+            self.crash(sev, "service crashed: %s (SIG%s)" % (unit, m.group(2)), "u:" + unit, t, wall, msg)
             return True
         m = re.search(r"Failed with result '(core-dump|signal|oom-kill|watchdog)'", msg)
         if ident == "systemd" and m:
             if m.group(1) in ("oom-kill", "watchdog"):
-                self.crash("fehler", "Dienst %s: %s" % (m.group(1), unit), "u:" + unit + m.group(1), t, wall, msg)
+                self.crash("fehler", "service %s: %s" % (m.group(1), unit), "u:" + unit + m.group(1), t, wall, msg)
             return True
         if unit == "systemd-suspend.service" or ident == "systemd-sleep" and "Failed to put system to sleep" in msg:
             # an aborted suspend, recorded with its sleep cycle
@@ -651,7 +651,7 @@ class Watcher:
             return True
         if ident in ("systemd", "systemd-coredump") and (
                 "Failed with result" in msg or re.search(r"code=(killed|dumped)", msg) or "dumped core" in msg):
-            self.event("ausfall", "fehler", "Dienst: " + (unit or "") + " " + msg[:200], key="d:" + unit + template(msg),
+            self.event("ausfall", "fehler", "service: " + (unit or "") + " " + msg[:200], key="d:" + unit + template(msg),
                        nach_aufwachen=self.last_exit is not None and 0 <= mono() - self.last_exit < 30)
             return True
         if ident == "rtkit-daemon" and re.search(r"canary|starv|watchdog", msg, re.I):
@@ -687,7 +687,7 @@ class Watcher:
         c["ktyp"], c["irq_name"] = self.kernel_type(c)
         c["exit_wall"] = wall
         if c.get("schlaf_ms") is None and not c["abbruch"]:
-            c["abbruch"].append("kein Schlaf")
+            c["abbruch"].append("no sleep")
         c["quellen"] = self.wakeup_delta() if self.live else {}
         self.pending = c
         self.pending_since = mono()
@@ -712,22 +712,22 @@ class Watcher:
         if c["abbruch"]:
             # the kernel resumed the devices it had suspended already, the rest stayed awake
             self.last_abort = c["exit_t"]
-            self.event("abbruch", "hinweis", "Schlaf abgebrochen", key="abbruch",
+            self.event("abbruch", "hinweis", "sleep aborted", key="abbruch",
                        gruende=c["abbruch"][:3], pd=pd_state, pd_grund=pd.get("pd_grund"), irq=c.get("irq_name"))
         elif k in DARK_TYPES:
             if pd_state == "Awake":
-                problem = "Kernel %s (IRQ %s), PowerDevil Awake/%s" % (k, c.get("irq_name"), pd.get("pd_grund"))
+                problem = "kernel %s (IRQ %s), PowerDevil Awake/%s" % (k, c.get("irq_name"), pd.get("pd_grund"))
             elif ptypes and k not in ptypes:
                 problem = "Kernel %s (IRQ %s), PowerDevil %s" % (k, c.get("irq_name"), ",".join(sorted(ptypes)))
         elif k in ("input", "powermanagement"):
             if pd_state == "Dark":
-                problem = "Kernel %s (IRQ %s), PowerDevil blieb dunkel" % (k, c.get("irq_name"))
+                problem = "kernel %s (IRQ %s), PowerDevil stayed dark" % (k, c.get("irq_name"))
         elif k == "modem-wdt":
-            self.event("ausfall", "fehler", "Modem-Watchdog weckte", key="md-wdt")
+            self.event("ausfall", "fehler", "the modem watchdog woke the phone", key="md-wdt")
         elif k in ("unbekannt", "keine") and pd_state == "Awake":
             problem = "Weckquelle %s (IRQ %s), PowerDevil Awake" % (k, c.get("irq_name"))
         if problem:
-            self.event("weckart", "fehler", "Weckart falsch: " + problem, key="w:" + problem.split(",")[0],
+            self.event("weckart", "fehler", "wrong kind of wake-up: " + problem, key="w:" + problem.split(",")[0],
                        zyklus=c["entry"], verbraucher=cons)
         if pd_state == "Awake" and not c["abbruch"]:
             self.display_on_reason(pd.get("pd_grund"), c["exit_t"], k, problem)
@@ -742,8 +742,8 @@ class Watcher:
     def end_awake(self, t, wall):
         # the system enters suspend: close the awake period
         if self.pending:
-            self.finish_cycle({"pd": "?", "pd_grund": "keine Entscheidung"})
-        self.close_dark_episode(t, "Schlaf")
+            self.finish_cycle({"pd": "?", "pd_grund": "no decision"})
+        self.close_dark_episode(t, "sleep")
         self.dark_since = None
         self.awake_before = (t - self.last_exit) if self.last_exit is not None else None
 
@@ -825,10 +825,10 @@ class Watcher:
             self.pd_last_dark_t = mono()
             return
         if "dark without consumer" in msg:
-            self.event("wach", "fehler", "PowerDevil: dunkel ohne Verbraucher und Halter", key="pd-dark-none",
+            self.event("wach", "fehler", "PowerDevil: dark without consumers and holders", key="pd-dark-none",
                        meldung=msg[:300])
         elif "did not suspend" in msg:
-            self.event("abbruch", "hinweis", "PowerDevil: Schlaf nicht ausgeführt, neuer Versuch", key="pd-retry",
+            self.event("abbruch", "hinweis", "PowerDevil: sleep not carried out, new attempt", key="pd-retry",
                        meldung=msg[:300])
         elif "is not the owner" in msg:
             self.event("fehler", "hinweis", "PowerDevil: " + msg[:200], key="pd-owner")
@@ -837,13 +837,13 @@ class Watcher:
         # the display is on: input, call, alarm, fingerprint, cable explain it; a test that reserved the phone
         # turns it on itself
         if reason not in ("fingerprint",) and self.live and self.test_holder(self.holders_now()):
-            self.event("anzeige", "info", "Anzeige an im Testbetrieb (Belegung), Grund %s" % reason,
+            self.event("anzeige", "info", "display on in test operation (claim), reason %s" % reason,
                        key="a-test-" + str(reason))
             return
         if reason in ("user",):
             ins = self.inputs_between(t - INPUT_BEFORE, t + 1)
             if not ins:
-                self.event("anzeige", "fehler", "Anzeige an ohne Eingabe (Grund user)", key="a-user")
+                self.event("anzeige", "fehler", "display on without input (reason user)", key="a-user")
             return
         if reason == "resume":
             if ktyp in ("input", "powermanagement"):
@@ -852,21 +852,21 @@ class Watcher:
                 return  # recorded as a wrong wakeup type already
             if ktyp is None:
                 return
-            self.event("anzeige", "fehler", "Anzeige an nach Wecken %s" % ktyp, key="a-resume-" + str(ktyp))
+            self.event("anzeige", "fehler", "display on after wake-up %s" % ktyp, key="a-resume-" + str(ktyp))
             return
         if reason == "wakeup":
             # telephony (call) and kclock (alarm) request it; with nobody calling, look for a hint around it
             if not [c for c in self.calls if abs(c - t) < 30]:
-                self.event("anzeige", "fehler", "Anzeige an über wakeup() ohne Anruf oder Wecker", key="a-wakeup")
+                self.event("anzeige", "fehler", "display on through wakeup() without a call or an alarm", key="a-wakeup")
             return
         if reason == "notification":
             if not self.notify_wakes:
-                self.event("anzeige", "fehler", "Anzeige an für eine Benachrichtigung trotz Einstellung aus",
+                self.event("anzeige", "fehler", "display on for a notification although the setting is off",
                            key="a-notification")
             return
         if reason in ("fingerprint",):
             return
-        self.event("anzeige", "hinweis", "Anzeige an, Grund " + str(reason), key="a-" + str(reason))
+        self.event("anzeige", "hinweis", "display on, reason " + str(reason), key="a-" + str(reason))
 
     # ---------- dark and display episodes ----------
     def holders_now(self):
@@ -893,11 +893,11 @@ class Watcher:
         ep["pd_halter"] = pd_h.group(1) if pd_h else ""
         self.dark_episode = ep
         if self.test_holder(ep["halter"] + [ep["pd_halter"]]):
-            sev, text = "info", "wach im Testbetrieb (Belegung)"
+            sev, text = "info", "awake in test operation (claim)"
         elif ep["halter"] or ep["pd_halter"]:
-            sev, text = "hinweis", "lange wach mit Halter"
+            sev, text = "hinweis", "awake for long with a holder"
         else:
-            sev, text = "fehler", "wach ohne benannten Grund"
+            sev, text = "fehler", "awake without a named reason"
         self.event("wach", sev, text, key="wach-%s-%s" % (text, ep["art"]), dauer_s=round(t - ep["seit"]),
                    art=ep["art"], halter=ep["halter"], pd_zustand=self.pd_state, pd_grund=self.pd_reason,
                    pd=ep["pd"], seit=wall_str(ep["wall"]))
@@ -906,7 +906,7 @@ class Watcher:
         ep = self.dark_episode
         self.dark_episode = None
         if ep:
-            self.event("wach", "info", "Ende einer langen Wachphase", key="wach-ende", dauer_s=round(t - ep["seit"]),
+            self.event("wach", "info", "end of a long time awake", key="wach-ende", dauer_s=round(t - ep["seit"]),
                        art=ep["art"], ende=how, seit=wall_str(ep["wall"]))
 
     def tick(self):
@@ -932,7 +932,7 @@ class Watcher:
         if on and self.live and getattr(self, "display_check", None) and t >= self.display_check:
             self.display_check = None
             if self.pd_state != "Awake":
-                self.event("anzeige", "fehler", "Anzeige an im Zustand %s" % self.pd_state, key="a-dark",
+                self.event("anzeige", "fehler", "display on in the state %s" % self.pd_state, key="a-dark",
                            pd_grund=self.pd_reason)
         if on and self.live:
             idle = t - max(self.display_since, self.last_input)
@@ -940,7 +940,7 @@ class Watcher:
                 self.display_episode = t
                 holders = self.holders_now()
                 self.event("wach", "info" if self.test_holder(holders) else "fehler",
-                           "Anzeige bleibt ohne Eingabe an", key="disp-idle", dauer_s=round(idle),
+                           "display stays on without input", key="disp-idle", dauer_s=round(idle),
                            pd=self.pd_state, pd_grund=self.pd_reason, halter=holders)
         if not on and self.live and self.dark_since is not None and self.cycle is None:
             limit = DARK_WAKE_LIMIT if self.dark_kind == "wake" else DARK_IDLE_LIMIT + (120 if self.ac else 0)
@@ -951,7 +951,7 @@ class Watcher:
                 ep["lang"] = True
                 holders = self.holders_now()
                 if not self.test_holder(holders):
-                    self.event("wach", "fehler", "wach über %d s mit Anzeige aus" % HOLDER_LIMIT, key="wach-lang",
+                    self.event("wach", "fehler", "awake for more than %d s with the display off" % HOLDER_LIMIT, key="wach-lang",
                                halter=holders, pd_zustand=self.pd_state, pd=self.pd_dark_line(),
                                seit=wall_str(ep["wall"]))
         if self.live and t - self.last_check > CHECK_EVERY and (self.last_exit is None or t - self.last_exit > 4):
@@ -973,16 +973,16 @@ class Watcher:
                     pids.setdefault(c, set()).add(int(p.split("/")[2]))
         self.check_restarts(pids)
         for name in PROCESSES:
-            r["prozess " + name] = name in comms
+            r["process " + name] = name in comms
         for d in glob.glob("/sys/class/remoteproc/remoteproc*"):
             r["remoteproc " + (read(d + "/name", "?") or "?")] = read(d + "/state") in ("running", "attached")
-        r["iio-sensoren"] = len(glob.glob("/sys/bus/iio/devices/iio:device*"))
+        r["iio sensors"] = len(glob.glob("/sys/bus/iio/devices/iio:device*"))
         r["bluetooth hci0"] = os.path.exists("/sys/class/bluetooth/hci0")
         if DEVICE.get("SOUND_CARD"):
             r["tonkarte"] = DEVICE["SOUND_CARD"] in (read("/proc/asound/cards", "") or "")
         nm = run(["nmcli", "-t", "-f", "TYPE,STATE", "dev"])
-        r["wlan verbunden"] = "wifi:connected" in nm
-        r["mobil verbunden"] = "gsm:connected" in nm
+        r["wlan connected"] = "wifi:connected" in nm
+        r["mobile connected"] = "gsm:connected" in nm
         r["modems"] = len([l for l in run(["mmcli", "-L"]).splitlines() if "/Modem/" in l])
         failed = run(["systemctl", "--failed", "--plain", "--no-legend"]).split("\n")
         failed += run(["systemctl", "--user", "-M", USER + "@", "--failed", "--plain", "--no-legend"]).split("\n")
@@ -999,7 +999,7 @@ class Watcher:
                 sev = "fehler" if name in ("plasmashell", "kwin_wayland") else "hinweis"
                 if self.test_holder(self.holders_now()):
                     sev = "info"
-                self.event("absturz", sev, "neu gestartet: " + name, key="neu-" + name,
+                self.event("absturz", sev, "restarted: " + name, key="neu-" + name,
                            alt=sorted(old), neu=sorted(new),
                            absturz=[e for e in self.recent_crashes if e[0] > t - 300 and name[:12] in e[1]])
         for name in WATCH_PIDS:
@@ -1016,7 +1016,7 @@ class Watcher:
             if t - self.started < 60:
                 return
             self.health_base = r
-            self.event("info", "info", "Grundzustand", **{k: v for k, v in r.items()})
+            self.event("info", "info", "base state", **{k: v for k, v in r.items()})
             return
         base = self.health_base
         for k, v in r.items():
@@ -1035,7 +1035,7 @@ class Watcher:
             if ok:
                 if k in self.health_open:
                     since_fail = self.health_open.pop(k)
-                    self.event("ausfall", "hinweis", "wieder da: " + k, key="zurueck-" + k,
+                    self.event("ausfall", "hinweis", "back: " + k, key="zurueck-" + k,
                                nach_s=round(t - since_fail))
                 self.health_fail.pop(k, None)
                 continue
@@ -1043,7 +1043,7 @@ class Watcher:
             self.health_fail[k] = n
             if k not in self.health_open and (since > 10 or n >= 3):
                 self.health_open[k] = t
-                self.event("ausfall", "fehler", "ausgefallen: " + k, key="aus-" + k, wert=detail,
+                self.event("ausfall", "fehler", "failed: " + k, key="aus-" + k, wert=detail,
                            s_nach_resume=round(since, 1) if since < 1e8 else None,
                            s_nach_abbruch=round(t - self.last_abort) if t - self.last_abort < 3600 else None,
                            pd=self.pd_state)
@@ -1075,16 +1075,16 @@ class Watcher:
         last = self.batt_last
         self.batt_last = s
         if up is not None and abs(up - s["cap"]) > 2:
-            self.event("akku", "fehler", "Akkuanzeige weicht ab", key="upower", sysfs=s["cap"], upower=up)
+            self.event("akku", "fehler", "the battery gauge differs", key="upower", sysfs=s["cap"], upower=up)
         if online and s["status"] == "Discharging":
-            self.event("akku", "fehler", "Kabel an, Akku entlädt", key="kabel-entlaedt", cap=s["cap"])
+            self.event("akku", "fehler", "cable in, battery discharges", key="kabel-entlaedt", cap=s["cap"])
         if not online and s["status"] in ("Charging", "Full"):
-            self.event("akku", "fehler", "ohne Kabel Status " + s["status"], key="ohne-kabel-" + s["status"],
+            self.event("akku", "fehler", "without a cable status " + s["status"], key="ohne-kabel-" + s["status"],
                        cap=s["cap"])
         if online and s["status"] == "Full" and s["cap"] < 95:
-            self.event("akku", "fehler", "Full bei %d %%" % s["cap"], key="full-low")
+            self.event("akku", "fehler", "Full at %d %%" % s["cap"], key="full-low")
         if last and abs(s["cap"] - last["cap"]) >= 5 and s["t"] - last["t"] < 900:
-            self.event("akku", "fehler", "Ladestand springt %d -> %d %%" % (last["cap"], s["cap"]), key="sprung",
+            self.event("akku", "fehler", "charge level jumps %d -> %d %%" % (last["cap"], s["cap"]), key="sprung",
                        sekunden=s["t"] - last["t"])
 
     def battery_path(self):
@@ -1132,7 +1132,7 @@ class Watcher:
                 if not self.q.empty():
                     continue
             if self.pending and mono() - self.pending_since > 10:
-                self.finish_cycle({"pd": "?", "pd_grund": "keine Entscheidung in 10 s"})
+                self.finish_cycle({"pd": "?", "pd_grund": "no decision within 10 s"})
             self.tick()
             if mono() - last_save > 30:
                 self.save_state()

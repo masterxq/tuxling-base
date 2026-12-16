@@ -191,7 +191,7 @@ static int lies(int fd, void *buf, size_t n, uint64_t off)
 		ssize_t r = pread(fd, (uint8_t *)buf + got, n - got, (off_t)(off + got));
 
 		if (r <= 0)
-			return fehl(-1, "Lesefehler bei Byte %llu: %s", (unsigned long long)(off + got), r ? strerror(errno) : "Dateiende");
+			return fehl(-1, "read error at byte %llu: %s", (unsigned long long)(off + got), r ? strerror(errno) : "end of file");
 		got += (size_t)r;
 	}
 	return 0;
@@ -206,9 +206,9 @@ static int zerlege(const uint8_t *buf, uint32_t max, struct meta *m, uint32_t *l
 	unsigned i;
 
 	if (le32(buf) != META_MAGIC)
-		return fehl(-1, "kein Metadaten-Kopf (Magic %08x)", le32(buf));
+		return fehl(-1, "no metadata header (magic %08x)", le32(buf));
 	if (le16(buf + 4) != 10 || le16(buf + 6) > 2)
-		return fehl(-1, "Fassung %u.%u unbekannt", le16(buf + 4), le16(buf + 6));
+		return fehl(-1, "unknown version %u.%u", le16(buf + 4), le16(buf + 6));
 	hs = le32(buf + 8);
 	if ((hs != 128 && hs != 256) || hs > max)
 		return fehl(-1, "Kopfgroesse %u", hs);
@@ -216,22 +216,22 @@ static int zerlege(const uint8_t *buf, uint32_t max, struct meta *m, uint32_t *l
 	memset(kopf + 12, 0, 32);
 	sha256(kopf, hs, ck);
 	if (memcmp(ck, buf + 12, 32))
-		return fehl(-1, "Pruefsumme des Kopfs falsch");
+		return fehl(-1, "checksum of the header wrong");
 	ts = le32(buf + 44);
 	if (ts > max - hs)
 		return fehl(-1, "Tabellengroesse %u", ts);
 	t = buf + hs;
 	sha256(t, ts, ck);
 	if (memcmp(ck, buf + 48, 32))
-		return fehl(-1, "Pruefsumme der Tabellen falsch");
+		return fehl(-1, "checksum of the tables wrong");
 	for (i = 0; i < 12; i++)
 		d[i] = le32(buf + 80 + 4 * i);
 	for (i = 0; i < 4; i++)
 		if (d[3 * i + 2] < mindest[i] || (uint64_t)d[3 * i] + (uint64_t)d[3 * i + 1] * d[3 * i + 2] > ts)
-			return fehl(-1, "Tabelle %u ausserhalb (Versatz %u, %u x %u)", i, d[3 * i], d[3 * i + 1], d[3 * i + 2]);
+			return fehl(-1, "table %u out of range (offset %u, %u x %u)", i, d[3 * i], d[3 * i + 1], d[3 * i + 2]);
 	m->npart = d[1]; m->next = d[4]; m->ngrp = d[7]; m->nbdev = d[10];
 	if (m->npart > 64 || m->next > 256 || m->ngrp > 64 || m->nbdev != 1)
-		return fehl(-1, "Anzahlen unerwartet (Partitionen %u, Extents %u, Gruppen %u, Blockgeraete %u)",
+		return fehl(-1, "unexpected counts (partitions %u, extents %u, groups %u, block devices %u)",
 			      m->npart, m->next, m->ngrp, m->nbdev);
 	for (i = 0; i < m->next; i++) {
 		const uint8_t *e = t + d[3] + i * d[5];
@@ -249,9 +249,9 @@ static int zerlege(const uint8_t *buf, uint32_t max, struct meta *m, uint32_t *l
 		m->part[i].first = le32(e + 40);
 		m->part[i].num = le32(e + 44);
 		if ((uint64_t)m->part[i].first + m->part[i].num > m->next)
-			return fehl(-1, "Partition %s: Extents ausserhalb der Tabelle", m->part[i].name);
+			return fehl(-1, "partition %s: extents outside the table", m->part[i].name);
 		if (g >= m->ngrp)
-			return fehl(-1, "Partition %s: Gruppe %u fehlt", m->part[i].name, g);
+			return fehl(-1, "partition %s: group %u missing", m->part[i].name, g);
 		name36(m->part[i].gruppe, t + d[6] + g * d[8]);
 	}
 	{
@@ -316,20 +316,20 @@ static int pruefe(int fd)
 	if (lies(fd, geo[0], GEO_SIZE, GEO_OFF) || lies(fd, geo[1], GEO_SIZE, GEO_OFF + GEO_SIZE))
 		return 2;
 	if (le32(geo[0]) != GEO_MAGIC || le32(geo[0] + 4) != 52)
-		return fehl(1, "keine LP-Geometrie");
+		return fehl(1, "no LP geometry");
 	memcpy(tmp, geo[0], 52);
 	memset(tmp + 8, 0, 32);
 	sha256(tmp, 52, ck);
 	if (memcmp(ck, geo[0] + 8, 32))
-		return fehl(1, "Pruefsumme der Geometrie falsch");
+		return fehl(1, "checksum of the geometry wrong");
 	if (memcmp(geo[0], geo[1], GEO_SIZE))
-		return fehl(1, "Sicherungskopie der Geometrie weicht ab");
+		return fehl(1, "the backup copy of the geometry differs");
 	max = le32(geo[0] + 40);
 	slots = le32(geo[0] + 44);
 	if (le32(geo[0] + 48) != 4096 || max < 512 || max > (1 << 20) || max % 512 || slots < 2 || slots > 3)
-		return fehl(1, "Geometrie unerwartet (Metadaten %u Byte, %u Slots, Block %u)", max, slots, le32(geo[0] + 48));
+		return fehl(1, "unexpected geometry (metadata %u bytes, %u slots, block %u)", max, slots, le32(geo[0] + 48));
 	ende = 2ULL * GEO_SIZE + GEO_OFF + 2ULL * slots * max;
-	MELDE("geometrie ok: %u Slots zu %u Byte, Block 4096\n", slots, max);
+	MELDE("geometry ok: %u slots of %u bytes, block 4096\n", slots, max);
 
 	/* slots 0 (a) and 1 (b): primary and backup copy valid and equal, one block device super */
 	for (s = 0; s < 2; s++) {
@@ -339,21 +339,21 @@ static int pruefe(int fd)
 			if (lies(fd, buf[k], max, off))
 				return 2;
 			if (zerlege(buf[k], max, &m[s][k], k ? &l1 : &l0))
-				return fehl(1, "Metadaten-Slot %u (%s): %s", s, k ? "Sicherung" : "primaer", fehler);
+				return fehl(1, "metadata slot %u (%s): %s", s, k ? "backup" : "primary", fehler);
 		}
 		if (l0 != l1 || memcmp(buf[0], buf[1], l0))
-			return fehl(1, "Metadaten-Slot %u: Sicherungskopie weicht von der primaeren ab", s);
+			return fehl(1, "metadata slot %u: the backup copy differs from the primary one", s);
 		if (strcmp(m[s][0].bdev_name, "super") || m[s][0].bdev_size != groesse ||
 		    m[s][0].bdev_first * SEKTOR < ende || m[s][0].bdev_first != m[0][0].bdev_first)
-			return fehl(1, "Metadaten-Slot %u: Blockgeraet '%s' ab Sektor %llu, %llu Byte (super hat %llu Byte, "
-				      "Metadaten bis Byte %llu)", s, m[s][0].bdev_name, (unsigned long long)m[s][0].bdev_first,
+			return fehl(1, "metadata slot %u: block device '%s' from sector %llu, %llu bytes (super has %llu bytes, "
+				      "metadata up to byte %llu)", s, m[s][0].bdev_name, (unsigned long long)m[s][0].bdev_first,
 				      (unsigned long long)m[s][0].bdev_size, (unsigned long long)groesse,
 				      (unsigned long long)ende);
-		MELDE("metadaten-slot %u ok: %u Partitionen, %u Extents, Primaer- und Sicherungskopie gleich\n",
+		MELDE("metadata slot %u ok: %u partitions, %u extents, primary and backup copy equal\n",
 		      s, m[s][0].npart, m[s][0].next);
 	}
 	erster = m[0][0].bdev_first;
-	MELDE("slot %c: massgeblich ist metadaten-slot %u (Slot %c, Android)\n", SLOT, ref, SLOT == 'a' ? 'b' : 'a');
+	MELDE("slot %c: metadata slot %u counts (slot %c, Android)\n", SLOT, ref, SLOT == 'a' ? 'b' : 'a');
 
 	/* deciding slot: each of the four partitions exactly once, group _<s>, extents linear and valid */
 	for (i = 0; i < NBASIS; i++) {
@@ -366,24 +366,24 @@ static int pruefe(int fd)
 			if (strcmp(p->name, ZNAME[i]))
 				continue;
 			if (gefunden++)
-				return fehl(1, "%s kommt in Metadaten-Slot %u mehrfach vor", ZNAME[i], ref);
+				return fehl(1, "%s occurs more than once in metadata slot %u", ZNAME[i], ref);
 			if (!gruppe_passt(p->gruppe))
-				return fehl(1, "%s liegt in Gruppe %s, erwartet eine Gruppe mit der Endung _%c", p->name, p->gruppe, SLOT);
+				return fehl(1, "%s is in group %s, expected a group with the suffix _%c", p->name, p->gruppe, SLOT);
 			if (p->num == 0)
-				return fehl(4, "%s ist leer (0 Byte): in super ist kein Platz fuer Slot %c (Slot %c nie von Android "
-					      "benutzt, z. B. Stock-Paket frisch geflasht)", p->name, SLOT, SLOT);
+				return fehl(4, "%s is empty (0 bytes): super has no room for slot %c (slot %c never used by Android, "
+					      "e.g. stock package freshly flashed)", p->name, SLOT, SLOT);
 			for (x = p->first; x < p->first + p->num; x++) {
 				const struct ext *e = &mm->ext[x];
 
 				if (e->typ != 0 || e->src != 0)
-					return fehl(1, "%s: Extent nicht linear auf super (Typ %u, Quelle %u)", p->name, e->typ, e->src);
+					return fehl(1, "%s: extent not linear on super (type %u, source %u)", p->name, e->typ, e->src);
 				if (!e->nsec || e->data % 8 || e->nsec % 8 || e->data < erster ||
 				    e->data >= groesse / SEKTOR || e->nsec > groesse / SEKTOR - e->data)
-					return fehl(1, "%s: Extent %llu+%llu ungueltig (ausgerichtet auf 8 Sektoren, ab %llu, "
-						      "innerhalb von super)", p->name, (unsigned long long)e->data,
+					return fehl(1, "%s: extent %llu+%llu invalid (aligned to 8 sectors, from %llu on, "
+						      "inside super)", p->name, (unsigned long long)e->data,
 						      (unsigned long long)e->nsec, (unsigned long long)erster);
 				if (NZ == MAXZ)
-					return fehl(1, "mehr als %u Extents", MAXZ);
+					return fehl(1, "more than %u extents", MAXZ);
 				Z[NZ].basis = i;
 				Z[NZ].start = e->data;
 				Z[NZ].len = e->nsec;
@@ -391,12 +391,12 @@ static int pruefe(int fd)
 			}
 		}
 		if (!gefunden)
-			return fehl(1, "%s fehlt in Metadaten-Slot %u", ZNAME[i], ref);
+			return fehl(1, "%s missing in metadata slot %u", ZNAME[i], ref);
 	}
 	for (i = 0; i < NZ; i++)
 		for (j = 0; j < i; j++)
 			if (ueberlappt(Z[i].start, Z[i].len, Z[j].start, Z[j].len))
-				return fehl(1, "Extents von %s und %s ueberlappen", ZNAME[Z[i].basis], ZNAME[Z[j].basis]);
+				return fehl(1, "extents of %s and %s overlap", ZNAME[Z[i].basis], ZNAME[Z[j].basis]);
 
 	/* slots 0 and 1: no extent of another partition touches the areas; the four names only in groups _<s> */
 	for (s = 0; s < 2; s++) {
@@ -407,7 +407,7 @@ static int pruefe(int fd)
 
 			if (ziel_basis(p->name) >= 0) {
 				if (!gruppe_passt(p->gruppe))
-					return fehl(1, "Slot %u: %s liegt in Gruppe %s", s, p->name, p->gruppe);
+					return fehl(1, "slot %u: %s is in group %s", s, p->name, p->gruppe);
 				continue;
 			}
 			for (x = p->first; x < p->first + p->num; x++) {
@@ -417,7 +417,7 @@ static int pruefe(int fd)
 					continue;	/* zero extent: no place on the storage */
 				for (i = 0; i < NZ; i++)
 					if (ueberlappt(e->data, e->nsec, Z[i].start, Z[i].len))
-						return fehl(1, "Slot %u: %s (Gruppe %s, %llu+%llu) ueberlappt %s",
+						return fehl(1, "slot %u: %s (group %s, %llu+%llu) overlaps %s",
 							      s, p->name, p->gruppe, (unsigned long long)e->data,
 							      (unsigned long long)e->nsec, ZNAME[Z[i].basis]);
 			}
@@ -432,7 +432,7 @@ static int pruefe(int fd)
 		if (lies(fd, buf[0], max, GEO_OFF + 2ULL * GEO_SIZE + (uint64_t)s * max))
 			return 2;
 		if (zerlege(buf[0], max, mm, &l0)) {
-			MELDE("metadaten-slot %u: nicht ausgewertet (%s)\n", s, fehler);
+			MELDE("metadata slot %u: not evaluated (%s)\n", s, fehler);
 			continue;
 		}
 		for (j = 0; j < mm->npart; j++)
@@ -441,16 +441,16 @@ static int pruefe(int fd)
 					if (ziel_basis(mm->part[j].name) < 0 && mm->ext[x].typ == 0 &&
 					    ueberlappt(mm->ext[x].data, mm->ext[x].nsec, Z[i].start, Z[i].len))
 						n++;
-		MELDE("metadaten-slot %u: keiner Slot-Endung zugeordnet, nicht ausgewertet (%u Partitionen, %u Ueberschneidungen mit dem Bereich)\n",
+		MELDE("metadata slot %u: belongs to no slot suffix, not evaluated (%u partitions, %u overlaps with the area)\n",
 		      s, mm->npart, n);
 	}
 	for (i = 0; i < NZ; i++) {
-		MELDE("ziel %llu %llu %s %llu\n", (unsigned long long)pos, (unsigned long long)Z[i].len, ZNAME[Z[i].basis],
+		MELDE("target %llu %llu %s %llu\n", (unsigned long long)pos, (unsigned long long)Z[i].len, ZNAME[Z[i].basis],
 		      (unsigned long long)Z[i].start);
 		pos += Z[i].len;
 	}
 	summe = pos;
-	MELDE("bereich slot %c: %llu Sektoren (%llu MiB) in %u Extents\n", SLOT, (unsigned long long)summe,
+	MELDE("area slot %c: %llu sectors (%llu MiB) in %u extents\n", SLOT, (unsigned long long)summe,
 	      (unsigned long long)(summe * SEKTOR >> 20), NZ);
 	return 0;
 }
@@ -475,7 +475,7 @@ static int dm(unsigned long cmd, struct dm_ioctl *io)
 	int fd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC), r;
 
 	if (fd < 0)
-		return fehl(-2, "/dev/mapper/control: %s (device-mapper geladen?)", strerror(errno));
+		return fehl(-2, "/dev/mapper/control: %s (device-mapper loaded?)", strerror(errno));
 	r = ioctl(fd, cmd, io);
 	if (r)
 		r = errno;
@@ -501,14 +501,14 @@ static int tabelle(unsigned maj, unsigned min, int zeigen)
 	if (dm(DM_TABLE_STATUS, io))
 		return 2;
 	if (io->flags & DM_BUFFER_FULL_FLAG)
-		return fehl(1, "Tabelle zu gross");
+		return fehl(1, "table too large");
 	out = dmb.b + io->data_start;
 	if (zeigen)
-		printf("dm %s: %u Ziele, %s, Geraet %u:%u\n", DMNAME, io->target_count,
-		       io->flags & DM_READONLY_FLAG ? "nur lesend" : "schreibbar",
+		printf("dm %s: %u targets, %s, device %u:%u\n", DMNAME, io->target_count,
+		       io->flags & DM_READONLY_FLAG ? "read-only" : "writable",
 		       major(io->dev), minor(io->dev));
 	if (maj && io->target_count != NZ)
-		return fehl(1, "%u Ziele statt %u", io->target_count, NZ);
+		return fehl(1, "%u targets instead of %u", io->target_count, NZ);
 	for (i = 0; i < io->target_count; i++) {
 		const struct dm_target_spec *sp = (const void *)(out + naechst);
 		const char *par = (const char *)(sp + 1);
@@ -525,7 +525,7 @@ static int tabelle(unsigned maj, unsigned min, int zeigen)
 			snprintf(soll, sizeof(soll), "%u:%u %llu", maj, min, (unsigned long long)Z[i].start);
 			if (sp->sector_start != start || sp->length != Z[i].len || strcmp(sp->target_type, "linear") ||
 			    strcmp(par, soll))
-				return fehl(1, "Ziel %u ist '%llu %llu %s %s', erwartet '%llu %llu linear %s'", i,
+				return fehl(1, "target %u is '%llu %llu %s %s', expected '%llu %llu linear %s'", i,
 					      (unsigned long long)sp->sector_start, (unsigned long long)sp->length,
 					      sp->target_type, par, (unsigned long long)start,
 					      (unsigned long long)Z[i].len, soll);
@@ -546,7 +546,7 @@ static int abbilden(int fd, int nurlesen)
 	int r, dfd;
 
 	if (fstat(fd, &st) || !S_ISBLK(st.st_mode))
-		return fehl(2, "kein Blockgeraet");
+		return fehl(2, "not a block device");
 	maj = major(st.st_rdev);
 	min = minor(st.st_rdev);
 	io = dm_kopf(0);
@@ -578,7 +578,7 @@ static int abbilden(int fd, int nurlesen)
 
 		memcpy(f, fehler, sizeof(f));
 		entfernen();
-		return fehl(3, "Anlegen gescheitert: %s", f);
+		return fehl(3, "creating failed: %s", f);
 	}
 	/* cross-check: table from the kernel, size and write protection of the new device */
 	r = tabelle(maj, min, 0);
@@ -610,12 +610,12 @@ static int abbilden(int fd, int nurlesen)
 		if (dfd >= 0)
 			close(dfd);
 		if (!r && groesse != start * SEKTOR)
-			r = fehl(1, "%s hat %llu Byte, erwartet %llu", pfad, (unsigned long long)groesse,
+			r = fehl(1, "%s has %llu bytes, expected %llu", pfad, (unsigned long long)groesse,
 				   (unsigned long long)(start * SEKTOR));
 		if (!r && ro != (nurlesen ? '1' : '0'))
-			r = fehl(1, "%s: ro=%c, erwartet %c", pfad, ro, nurlesen ? '1' : '0');
+			r = fehl(1, "%s: ro=%c, expected %c", pfad, ro, nurlesen ? '1' : '0');
 		if (!r) {
-			printf("geraet %s %u:%u %llu %s\n", name, dmaj, dmin, (unsigned long long)groesse,
+			printf("device %s %u:%u %llu %s\n", name, dmaj, dmin, (unsigned long long)groesse,
 			       nurlesen ? "ro" : "rw");
 			return 0;
 		}
@@ -625,7 +625,7 @@ static int abbilden(int fd, int nurlesen)
 
 		memcpy(f, fehler, sizeof(f));
 		entfernen();
-		return fehl(1, "Gegenprobe: %s (Geraet entfernt)", f);
+		return fehl(1, "cross-check: %s (device removed)", f);
 	}
 }
 
@@ -711,7 +711,7 @@ static int partitionen_lesen(void)
 			continue;		/* not a partition */
 		if (NBP == MAXP) {
 			closedir(d);
-			return fehl(2, "mehr als %u Partitionen", MAXP);
+			return fehl(2, "more than %u partitions", MAXP);
 		}
 		memset(b, 0, sizeof(*b));
 		if (kopie(b->name, sizeof(b->name), e->d_name)) {
@@ -722,17 +722,17 @@ static int partitionen_lesen(void)
 		snprintf(pfad, sizeof(pfad), "%s/class/block/%s/start", SYS, e->d_name);
 		if (zahl(pfad, &b->start)) {
 			closedir(d);
-			return fehl(2, "%s nicht lesbar", pfad);
+			return fehl(2, "%s not readable", pfad);
 		}
 		snprintf(pfad, sizeof(pfad), "%s/class/block/%s/size", SYS, e->d_name);
 		if (zahl(pfad, &b->size)) {
 			closedir(d);
-			return fehl(2, "%s nicht lesbar", pfad);
+			return fehl(2, "%s not readable", pfad);
 		}
 		snprintf(pfad, sizeof(pfad), "%s/class/block/%s", SYS, e->d_name);
 		if (!realpath(pfad, echt) || !(t = strrchr(echt, '/')) || t == echt) {
 			closedir(d);
-			return fehl(2, "%s: LUN nicht bestimmbar", pfad);
+			return fehl(2, "%s: cannot determine the LUN", pfad);
 		}
 		*t = 0;
 		if (kopie(b->lun, sizeof(b->lun), strrchr(echt, '/') + 1)) {
@@ -778,7 +778,7 @@ static int hu_pruefen(void)
 			n++;
 		}
 	if (n != 1)
-		return fehl(1, "%u Partitionen userdata (erwartet genau eine)", n);
+		return fehl(1, "%u partitions userdata (expected exactly one)", n);
 	memset(&HU, 0, sizeof(HU));
 	memcpy(HU.lun, ud->lun, sizeof(HU.lun));
 	ende = ud->start + ud->size;
@@ -791,13 +791,13 @@ static int hu_pruefen(void)
 			nf = b;
 	}
 	if (!nf)
-		return fehl(1, "keine Partition hinter userdata (%s) auf %s", ud->name, HU.lun);
+		return fehl(1, "no partition behind userdata (%s) on %s", ud->name, HU.lun);
 	if (strcmp(nf->partname, HU_NACHFOLGER))
-		return fehl(1, "hinter userdata liegt %s (%s), erwartet %s", nf->partname[0] ? nf->partname : "(ohne Namen)",
+		return fehl(1, "behind userdata lies %s (%s), expected %s", nf->partname[0] ? nf->partname : "(no name)",
 			    nf->name, HU_NACHFOLGER);
 	HU.start = ende;
 	HU.len = nf->start - ende;
-	MELDE("userdata %s: Sektor %llu, %llu Sektoren (%llu MiB); danach %s %s ab Sektor %llu\n", ud->name,
+	MELDE("userdata %s: sector %llu, %llu sectors (%llu MiB); then %s %s from sector %llu\n", ud->name,
 	      (unsigned long long)ud->start, (unsigned long long)ud->size, (unsigned long long)(ud->size * SEKTOR >> 20),
 	      nf->partname, nf->name, (unsigned long long)nf->start);
 	for (i = 0; i < NBP; i++) {
@@ -806,23 +806,23 @@ static int hu_pruefen(void)
 		if (strcmp(b->lun, HU.lun) || ist_eigen(b))
 			continue;
 		if (ueberlappt(b->start, b->size, HU.start, HU.len))
-			return fehl(1, "%s (%s) reicht in den Bereich hinter userdata", b->partname[0] ? b->partname : "?", b->name);
+			return fehl(1, "%s (%s) reaches into the area behind userdata", b->partname[0] ? b->partname : "?", b->name);
 	}
 	if (!HU.len)
-		return fehl(4, "userdata reicht bis %s, die Partitionstabelle hat keinen Bereich hinter userdata", HU_NACHFOLGER);
+		return fehl(4, "userdata reaches up to %s, the partition table has no area behind userdata", HU_NACHFOLGER);
 	snprintf(pfad, sizeof(pfad), "%s/class/block/%s/queue/logical_block_size", SYS, HU.lun);
 	if (zahl(pfad, &lbs) || !lbs || lbs % SEKTOR)
-		return fehl(2, "%s nicht lesbar", pfad);
+		return fehl(2, "%s not readable", pfad);
 	if ((HU.start * SEKTOR) % 4096 || (HU.len * SEKTOR) % 4096 || (HU.start * SEKTOR) % lbs || (HU.len * SEKTOR) % lbs)
-		return fehl(1, "Bereich hinter userdata (Sektor %llu, %llu Sektoren) nicht auf 4 KiB / %llu Byte ausgerichtet",
+		return fehl(1, "area behind userdata (sector %llu, %llu sectors) not aligned to 4 KiB / %llu bytes",
 			    (unsigned long long)HU.start, (unsigned long long)HU.len, (unsigned long long)lbs);
 	snprintf(pfad, sizeof(pfad), "%s/class/block/%s/size", SYS, HU.lun);
 	if (zahl(pfad, &kap))
-		return fehl(2, "%s nicht lesbar", pfad);
+		return fehl(2, "%s not readable", pfad);
 	if (HU.start + HU.len > kap)
-		return fehl(1, "Bereich hinter userdata endet hinter %s (%llu Sektoren)", HU.lun, (unsigned long long)kap);
+		return fehl(1, "area behind userdata ends behind %s (%llu sectors)", HU.lun, (unsigned long long)kap);
 	if (HU.len * SEKTOR < HU_MIN)
-		return fehl(4, "Bereich hinter userdata hat nur %llu MiB (mindestens %llu MiB)",
+		return fehl(4, "area behind userdata has only %llu MiB (at least %llu MiB)",
 			    (unsigned long long)(HU.len * SEKTOR >> 20), (unsigned long long)(HU_MIN >> 20));
 	for (i = 0; i < NBP; i++) {
 		const struct bpart *b = &BP[i];
@@ -830,13 +830,13 @@ static int hu_pruefen(void)
 		if (!ist_eigen(b))
 			continue;
 		if (b->start != HU.start || b->size != HU.len)
-			return fehl(1, "Kernel-Partition %s (Nummer %u) beschreibt Sektor %llu, %llu Sektoren statt des Bereichs",
+			return fehl(1, "kernel partition %s (number %u) describes sector %llu, %llu sectors instead of the area",
 				    b->name, HU_PNO, (unsigned long long)b->start, (unsigned long long)b->size);
 		memcpy(HU.eigen, b->name, sizeof(HU.eigen));
 	}
-	MELDE("bereich hinter-userdata: %s Sektor %llu, %llu Sektoren (%llu MiB)%s%s\n", HU.lun,
+	MELDE("area hinter-userdata: %s sector %llu, %llu sectors (%llu MiB)%s%s\n", HU.lun,
 	      (unsigned long long)HU.start, (unsigned long long)HU.len, (unsigned long long)(HU.len * SEKTOR >> 20),
-	      HU.eigen[0] ? ", Kernel-Partition " : "", HU.eigen);
+	      HU.eigen[0] ? ", kernel partition " : "", HU.eigen);
 	return 0;
 }
 
@@ -866,12 +866,12 @@ static int hu_abbilden(int nurlesen)
 			r = errno;
 		close(fd);
 		if (r)
-			return fehl(3, "Partition %u auf %s nicht angelegt: %s", HU_PNO, HU.lun, strerror(r));
+			return fehl(3, "partition %u on %s not created: %s", HU_PNO, HU.lun, strerror(r));
 		r = hu_pruefen();	/* reads the table of the kernel anew, the new partition has to fit exactly */
 		if (r)
 			return r;
 		if (!HU.eigen[0])
-			return fehl(3, "Partition %u auf %s nach dem Anlegen nicht sichtbar", HU_PNO, HU.lun);
+			return fehl(3, "partition %u on %s not visible after creating it", HU_PNO, HU.lun);
 	}
 	snprintf(pfad, sizeof(pfad), "%s/%s", DEVD, HU.eigen);
 	fd = open(pfad, O_RDONLY | O_CLOEXEC);
@@ -886,7 +886,7 @@ static int hu_abbilden(int nurlesen)
 	if (ioctl(fd, BLKROSET, &r)) {
 		r = errno;
 		close(fd);
-		return fehl(3, "%s nicht schreibschuetzbar: %s", pfad, strerror(r));
+		return fehl(3, "cannot write-protect %s: %s", pfad, strerror(r));
 	}
 	Z[0].basis = 0;
 	Z[0].start = 0;
@@ -915,7 +915,7 @@ int main(int argc, char **argv)
 
 		if ((strcmp(argv[2], "pruefen") || argc != 3) &&
 		    (!ab || (argc != 3 && (argc != 4 || strcmp(argv[3], "--ro"))))) {
-			fprintf(stderr, "Aufruf: %s hinter-userdata pruefen | hinter-userdata abbilden [--ro]\n", argv[0]);
+			fprintf(stderr, "usage: %s hinter-userdata pruefen | hinter-userdata abbilden [--ro]\n", argv[0]);
 			return 2;
 		}
 		snprintf(DMUUID, sizeof(DMUUID), "LISBON-HINTER-USERDATA");
@@ -923,13 +923,13 @@ int main(int argc, char **argv)
 			ausgabe = 0;
 		r = hu_pruefen();
 		if (r) {
-			printf("%s: %s\n", r == 4 ? "KEIN-PLATZ" : "ABWEICHUNG", fehler);
+			printf("%s: %s\n", r == 4 ? "NO-SPACE" : "MISMATCH", fehler);
 			return r;
 		}
 		if (ab) {
 			r = hu_abbilden(argc == 4);
 			if (r)
-				printf("FEHLER: %s\n", fehler);
+				printf("ERROR: %s\n", fehler);
 		}
 		return r;
 	}
@@ -949,12 +949,12 @@ int main(int argc, char **argv)
 	if (!strcmp(cmd, "abbilden") && argc == 5 && !strcmp(argv[4], "--ro"))
 		ro = 1;
 	if ((strcmp(cmd, "pruefen") || argc != 4) && (strcmp(cmd, "abbilden") || (argc != 4 && !ro)) ) {
-		fprintf(stderr, "Aufruf: %s pruefen <super> <a|b> | abbilden <super> <a|b> [--ro] | hinter-userdata pruefen |"
+		fprintf(stderr, "usage: %s pruefen <super> <a|b> | abbilden <super> <a|b> [--ro] | hinter-userdata pruefen |"
 			" hinter-userdata abbilden [--ro] | tabelle | entfernen\n", argv[0]);
 		return 2;
 	}
 	if (strcmp(argv[3], "a") && strcmp(argv[3], "b")) {
-		fprintf(stderr, "lisbon-lpdm: Slot '%s': a oder b angeben\n", argv[3]);
+		fprintf(stderr, "lisbon-lpdm: slot '%s': give a or b\n", argv[3]);
 		return 2;
 	}
 	SLOT = argv[3][0];
@@ -970,14 +970,14 @@ int main(int argc, char **argv)
 		ausgabe = 0;
 	r = pruefe(fd);
 	if (r) {
-		printf("%s: %s\n", r == 4 ? "KEIN-PLATZ" : "ABWEICHUNG", fehler);
+		printf("%s: %s\n", r == 4 ? "NO-SPACE" : "MISMATCH", fehler);
 		close(fd);
 		return r;
 	}
 	if (!strcmp(cmd, "abbilden")) {
 		r = abbilden(fd, ro);
 		if (r)
-			printf("FEHLER: %s\n", fehler);
+			printf("ERROR: %s\n", fehler);
 	}
 	close(fd);
 	return r;

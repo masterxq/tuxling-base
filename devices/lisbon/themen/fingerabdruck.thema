@@ -1,4 +1,4 @@
-BESCHREIBUNG="Fingerabdruck (TEE-Treiber, FPC-Sensor, fprintd; Hersteller-Laufzeit aus den Stock-Daten)"
+BESCHREIBUNG="Fingerprint (TEE driver, FPC sensor, fprintd; vendor runtime from the stock data)"
 # udev loads the modules through the device aliases of the DT nodes mobicore and fingerprint. The services run in the
 # root /usr/lib/lisbon/fingerabdruck/wurzel with the vendor parts from /run/lisbon-stock/fingerabdruck
 # (docs/fingerabdruck.md); without them they do not start, only the modules load, fprintd finds no device. If the

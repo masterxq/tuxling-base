@@ -18,19 +18,19 @@ helligkeit() {
 	for b in /sys/class/backlight/*; do
 		[ -w "$b/brightness" ] || continue
 		max=$(cat "$b/max_brightness"); want=$((max * 2 / 5))
-		echo $want > "$b/brightness" && log "Helligkeit $want von $max (erster Start)"
+		echo $want > "$b/brightness" && log "brightness $want of $max (first start)"
 	done
 	mkdir -p /var/lib/lisbon && touch /var/lib/lisbon/helligkeit-gesetzt
 }
 
 start() {
 	helligkeit
-	[ -w $P/drm ] || { log "kein Schalter $P/drm, es bleibt bei simpledrm"; return 0; }
-	ls -d /sys/bus/spi/drivers/mediatek-mt6382/spi* >/dev/null 2>&1 || { log "MT6382-Bruecke nicht gebunden, es bleibt bei simpledrm"; return 0; }
-	case "$(cat $P/drm)" in 1|Y) log "DRM-Kette ist schon an" ;; *)
+	[ -w $P/drm ] || { log "no switch $P/drm, simpledrm stays"; return 0; }
+	ls -d /sys/bus/spi/drivers/mediatek-mt6382/spi* >/dev/null 2>&1 || { log "MT6382 bridge not bound, simpledrm stays"; return 0; }
+	case "$(cat $P/drm)" in 1|Y) log "DRM chain is on already" ;; *)
 		echo 0 > $P/drm_delay_ms 2>/dev/null
-		echo 1 > $P/drm || { log "FEHLER: Einschalten gescheitert"; return 1; }
-		log "DRM-Kette eingeschaltet" ;;
+		echo 1 > $P/drm || { log "ERROR: switching on failed"; return 1; }
+		log "DRM chain switched on" ;;
 	esac
 	i=0
 	while [ $i -lt 30 ]; do
@@ -44,15 +44,15 @@ start() {
 		th=$(echo "$l" | sed -n 's/.* timer_hits \([0-9]*\).*/\1/p')
 		[ "$en" = 1 ] && [ -n "$hits" ] && [ -n "$at" ] && [ "$hits" -gt "$at" ] || continue
 		if [ "$src" = -1 ] || [ "${th:-0}" -gt 0 ]; then
-			log "FEHLER: Karte an, aber VBlank nur ueber den Timer ($l)"
-			mkdir -p $W; echo "$(date '+%F %T') VBlank-Rueckfall auf den Timer: $l" > $W/anzeige.fallback
+			log "ERROR: card on, but VBlank only from the timer ($l)"
+			mkdir -p $W; echo "$(date '+%F %T') VBlank fell back to the timer: $l" > $W/anzeige.fallback
 			return 1
 		fi
-		log "bestaetigt nach $((i / 2)),$((i % 2 * 5)) s: $l"
+		log "confirmed after $((i / 2)),$((i % 2 * 5)) s: $l"
 		return 0
 	done
-	log "FEHLER: keine Bestaetigung in 15 s (${l:-kein lisbon_status})"
-	mkdir -p $W; echo "$(date '+%F %T') keine Bestaetigung in 15 s: ${l:-kein lisbon_status}" > $W/anzeige.fallback
+	log "ERROR: no confirmation within 15 s (${l:-no lisbon_status})"
+	mkdir -p $W; echo "$(date '+%F %T') no confirmation within 15 s: ${l:-no lisbon_status}" > $W/anzeige.fallback
 	return 1
 }
 

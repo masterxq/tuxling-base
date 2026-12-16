@@ -23,7 +23,7 @@
  *   <helper> strom-ziel <art> <bytes>      reads the stream on stdin, runs while chunks arrive
  *   <helper> lesestrom-quelle <art>        writes a stream to stdout (for oem lesestrom)
  *   <helper> neustart system|bootloader    after the answer OKAY
- * Every output line of the helper goes to the host as INFO, except lines "FEHLER: <text>": the last one is the text
+ * Every output line of the helper goes to the host as INFO, except lines "ERROR: <text>": the last one is the text
  * of FAIL when the helper exits with a code != 0.
  *
  * Streams (data larger than one download, e.g. a root file system as tar.gz):
@@ -150,7 +150,7 @@ static ssize_t usb_io(int fd, void *b, size_t n, int out, int ms)
 		if (r < 0 && errno == EINTR && !(ms && usb_timeout))
 			continue;
 		if (r < 0 && errno == EINTR && ms > USB_QUIET_MS)
-			logm("USB: Zeitlimit, der Host liest bzw. sendet nicht mehr");
+			logm("USB: time limit, the host no longer reads or sends");
 		return r;
 	}
 }
@@ -163,7 +163,7 @@ static void usb_drain(void)
 
 	while ((r = usb_io(ep_out, b, sizeof(b), 0, USB_QUIET_MS)) > 0)
 		n += r;
-	logm("USB: %lld alte Byte verworfen", n);
+	logm("USB: %lld old bytes discarded", n);
 }
 
 static int read_full(int fd, void *b, size_t n)
@@ -220,7 +220,7 @@ static int tcp_connect(void)
 			tcp_drop();
 			continue;
 		}
-		logm("TCP-Verbindung");
+		logm("TCP connection");
 	}
 	return 0;
 }
@@ -246,14 +246,14 @@ static void *ep0_thread(void *arg)
 				usb_enabled = 1;
 				pthread_cond_broadcast(&usb_cond);
 				pthread_mutex_unlock(&usb_lock);
-				logm("USB verbunden");
+				logm("USB connected");
 				break;
 			case FUNCTIONFS_DISABLE:
 			case FUNCTIONFS_UNBIND:
 				pthread_mutex_lock(&usb_lock);
 				usb_enabled = 0;
 				pthread_mutex_unlock(&usb_lock);
-				logm("USB getrennt");
+				logm("USB disconnected");
 				break;
 			case FUNCTIONFS_SETUP:
 				/* no class or vendor requests: acknowledge with zero length */
@@ -448,7 +448,7 @@ static int usb_open(void)
 	snprintf(p, sizeof(p), "%s/ep2", ffs_dir);
 	ep_in = open(p, O_WRONLY);
 	if (ep_out < 0 || ep_in < 0) {
-		logm("Endpunkte: %s", strerror(errno));
+		logm("endpoints: %s", strerror(errno));
 		return -1;
 	}
 	{
@@ -507,7 +507,7 @@ static void helper_env(void)
 
 /*
  * Runs the helper with argv[1..]; output lines go to the host as INFO (forward) or into first (first line only).
- * fehler receives the last "FEHLER: " line. Returns the exit code, -1 if it could not run, -2 if the connection
+ * fehler receives the last "ERROR: " line. Returns the exit code, -1 if it could not run, -2 if the connection
  * broke while forwarding.
  */
 static int run_helper(char *const argv[], int forward, char *first, size_t firstlen, char *fehler, size_t fehlerlen)
@@ -536,9 +536,9 @@ static int run_helper(char *const argv[], int forward, char *first, size_t first
 	f = fdopen(pfd[0], "r");
 	while (f && fgets(line, sizeof(line), f)) {
 		line[strcspn(line, "\n")] = 0;
-		if (!strncmp(line, "FEHLER: ", 8)) {
+		if (!strncmp(line, "ERROR: ", 7)) {
 			if (fehler)
-				snprintf(fehler, fehlerlen, "%.250s", line + 8);
+				snprintf(fehler, fehlerlen, "%.250s", line + 7);
 			logm("%s", line);
 			continue;
 		}
@@ -637,7 +637,7 @@ static int cmd_download(const char *arg)
 		if (r <= 0) {
 			usb_read_ms = 0;
 			close(fd);
-			logm("download abgebrochen nach %llu von %llu Byte", d, n);
+			logm("download aborted after %llu of %llu bytes", d, n);
 			return -1;
 		}
 		if (write_full(fd, iobuf, (size_t)r)) {
@@ -681,7 +681,7 @@ static int send_file(const char *path)
 		ssize_t r = read(fd, iobuf, CHUNK);
 		if (r <= 0) {
 			close(fd);
-			logm("upload: Datei endet frueh");
+			logm("upload: the file ends early");
 			return -1;	/* the host waits for the announced length; only a new connection helps */
 		}
 		if (t_write(iobuf, (size_t)r)) {
@@ -699,7 +699,7 @@ static int cmd_reboot(const char *target)
 	char fehler[RESP_MAX];
 
 	if (send_resp("OKAY", ""))
-		logm("OKAY fuer reboot nicht gesendet");
+		logm("OKAY for reboot not sent");
 	usleep(300000);
 	return run_helper(ARGV("neustart", (char *)target), 0, NULL, 0, fehler, sizeof(fehler)) == 0 ? 0 : 0;
 }
@@ -828,7 +828,7 @@ static int strom_start(char **w, int n)
 	strom.last_sha[0] = 0;
 	snprintf(strom.art, sizeof(strom.art), "%s", w[1]);
 	snprintf(strom.sha, sizeof(strom.sha), "%s", w[3]);
-	logm("Strom %s gestartet (%llu Byte)", strom.art, b);
+	logm("stream %s started (%llu bytes)", strom.art, b);
 	if (send_info("naechstes=0 empfangen=0"))
 		return -1;
 	return send_resp("OKAY", "");
@@ -919,7 +919,7 @@ static int strom_ende(void)
 		if (errno != EINTR)
 			break;
 	read_result(r, sizeof(r));
-	logm("Strom %s beendet, Ziel rc=%d", strom.art, WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+	logm("stream %s finished, target rc=%d", strom.art, WIFEXITED(st) ? WEXITSTATUS(st) : -1);
 	strom_reset();
 	if (WIFEXITED(st) && !WEXITSTATUS(st)) {
 		if (r[0] && send_info(r))
@@ -936,7 +936,7 @@ static int strom_abbrechen(void)
 		close(strom.fd);
 		strom.fd = -1;
 		waitpid(strom.pid, NULL, 0);
-		logm("Strom %s abgebrochen", strom.art);
+		logm("stream %s aborted", strom.art);
 		strom_reset();
 	}
 	return send_resp("OKAY", "");
@@ -1113,7 +1113,7 @@ static int handle(char *c)
 {
 	char fehler[RESP_MAX];
 
-	logm("Befehl: %.100s", c);
+	logm("command: %.100s", c);
 	if (!strncmp(c, "getvar:", 7))
 		return cmd_getvar(c + 7);
 	if (!strncmp(c, "download:", 9))
@@ -1174,7 +1174,7 @@ int main(int argc, char **argv)
 	if (ffs_dir ? usb_open() : tcp_open())
 		return 1;
 	close(open(ready_path, O_WRONLY | O_CREAT | O_TRUNC, 0644));
-	logm("bereit (%s)", ffs_dir ? "USB" : "TCP");
+	logm("ready (%s)", ffs_dir ? "USB" : "TCP");
 	for (;;) {
 		ssize_t n = t_read(cmd, CMD_MAX);
 		if (n <= 0) {
@@ -1184,6 +1184,6 @@ int main(int argc, char **argv)
 		}
 		cmd[n] = 0;
 		if (handle(cmd))
-			logm("Verbindung waehrend des Befehls verloren");
+			logm("connection lost during the command");
 	}
 }

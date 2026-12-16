@@ -20,5 +20,5 @@ chipone)
 	# loads its module fpsensor_fingerprint through libhardware from /vendor/lib64/hw
 	exec /system/bin/linker64 /vendor/bin/hw/android.hardware.biometrics.fingerprint@2.1-service-chipone ;;
 esac
-echo "kein Sensor erkannt" >&2
+echo "no sensor detected" >&2
 exit 1
