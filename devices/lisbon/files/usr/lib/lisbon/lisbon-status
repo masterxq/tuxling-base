@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # lisbon-status - short overview of the device (read-only).
 echo "== System"
-echo "$(. /etc/os-release; echo "$PRETTY_NAME") | Kernel $(uname -r) | Stand $(cat /etc/lisbon-rootfs 2>/dev/null | tr '\n' ' ')"
+echo "$(. /etc/os-release; echo "$PRETTY_NAME") | Kernel $(uname -r) | state $(cat /etc/lisbon-rootfs 2>/dev/null | tr '\n' ' ')"
 echo "cores online: $(cat /sys/devices/system/cpu/online) of $(cat /sys/devices/system/cpu/possible) | uptime $(cut -d' ' -f1 /proc/uptime) s"
 echo "== profile"
 /usr/lib/lisbon/lisbon-profil status
@@ -19,7 +19,7 @@ echo "session: $(loginctl list-sessions --no-legend 2>/dev/null | tr -s ' ' | tr
 journalctl -b -t lisbon-sitzung -o cat 2>/dev/null | tail -2
 echo "== modules of the themes"
 lsmod | awk 'NR>1 {print $1}' | grep -E "$(for f in /usr/lib/lisbon/themen/*.thema; do ( MODULE=; . $f; echo $MODULE ); done | tr -s ' \n' '|' | sed 's/^|//; s/|$//')" | tr '\n' ' '; echo
-echo "== Funk"
+echo "== radio"
 rfkill 2>/dev/null || echo "no rfkill device"
 echo "== temperature"
 for z in /sys/class/thermal/thermal_zone*; do [ -e "$z/temp" ] && printf '%s=%s ' "$(cat $z/type)" "$(cat $z/temp 2>/dev/null)"; done; echo

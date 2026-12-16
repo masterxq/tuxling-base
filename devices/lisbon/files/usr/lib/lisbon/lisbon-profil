@@ -300,7 +300,7 @@ cmd_generator() {
 cmd_status() {
 	stand
 	echo "choice:   $ANFRAGE   (source: $QUELLE$([ -f "$AKTIV" ] || echo ', not applied yet'))"
-	echo "an:       ${AN:--}"
+	echo "on:       ${AN:--}"
 	aus_themen; echo "off:      $AUS"
 	[ -n "$OFFEN" ] && echo "open:     $OFFEN   (not accepted yet, only with +<theme>)"
 	[ -n "$FALLBACK" ] && echo "fallback: $FALLBACK   (lisbon-profil wache)"
