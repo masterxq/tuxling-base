@@ -10,6 +10,8 @@
 # non-free) are added to the package sources first, for the mirror and suite of /etc/apt/sources.list. It runs once: the file is removed afterwards whatever
 # the result, so without the installer the phone keeps the state of the image (updates then through apt or
 # Discover).
+# A failed upgrade or a package that cannot be fetched or installed does not stop the rest: the apps are installed
+# anyway (one by one when the common call fails), and the run ends with step failed naming what is missing.
 #
 # Interface with the installer (same port as the proxy, every request with token=<token>):
 #   GET  /tuxling/hello                            answer "tuxling-installer <unix time of the PC>"
@@ -110,8 +112,9 @@ if [ -n "$KOMPONENTEN" ]; then
 	echo "deb $q $KOMPONENTEN" > "$APTDIR/sources.list.d/debian-components.list"
 fi
 lauf update update || fehler "apt-get update failed"
+MANGEL=
 if [ "$UPGRADE" = yes ]; then
-	lauf upgrade -y --with-new-pkgs upgrade || fehler "apt-get upgrade failed"
+	lauf upgrade -y --with-new-pkgs upgrade || MANGEL="apt-get upgrade failed"
 fi
 PAKETE=()
 for a in $APPS; do PAKETE+=("$a"); done
@@ -122,14 +125,22 @@ if [ -n "$DEBS" ]; then
 		case "$n" in *.deb) ;; *) fehler "invalid package file $n" ;; esac
 		case "$n$s" in */*|*[!0-9A-Za-z._+~:-]*) fehler "invalid package file $n" ;; esac
 		melde install 0 "fetching $n"
-		"$HELPER" -o APT::Sandbox::User=root download-file "${P}tuxling/debs/$n?token=$TOKEN" "$D/debs/$n" "SHA256:$s" \
-			> /dev/null || fehler "$n not fetched"
-		PAKETE+=("$D/debs/$n")
+		if "$HELPER" -o APT::Sandbox::User=root download-file "${P}tuxling/debs/$n?token=$TOKEN" "$D/debs/$n" "SHA256:$s" \
+			> /dev/null; then
+			PAKETE+=("$D/debs/$n")
+		else
+			rm -f "$D/debs/$n"
+			MANGEL="${MANGEL:+$MANGEL, }$n not fetched"
+		fi
 	done
 fi
-if [ ${#PAKETE[@]} -gt 0 ]; then
-	lauf install -y --no-install-recommends install "${PAKETE[@]}" || fehler "apt-get install ${APPS:-} failed"
+if [ ${#PAKETE[@]} -gt 0 ] && ! lauf install -y --no-install-recommends install "${PAKETE[@]}"; then
+	# one package that is missing or does not fit must not take the others with it
+	for x in "${PAKETE[@]}"; do
+		lauf install -y --no-install-recommends install "$x" || MANGEL="${MANGEL:+$MANGEL, }${x##*/} not installed"
+	done
 fi
 apt-get -q clean
+[ -z "$MANGEL" ] || fehler "$MANGEL"
 melde done 100 "up to date${APPS:+, installed: $APPS}${DEBS:+, own packages: $(echo "$DEBS" | wc -w)}"
 ende 0
