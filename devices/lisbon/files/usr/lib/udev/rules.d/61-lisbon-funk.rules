@@ -13,3 +13,7 @@ LABEL="lisbon_funk_ende"
 # A packet over WLAN (WoWLAN) wakes as a network source: PowerDevil leaves the display off and the phone sleeps
 # again soon (powerdevil of pocket-debs, counter power/wakeup_count of the WLAN device).
 SUBSYSTEM=="platform", ENV{OF_COMPATIBLE_0}=="mediatek,mt6785-wifi", ENV{POWERDEVIL_WAKEUP_TYPE}="network"
+
+# A chip reset of the connectivity subsystem (the firmware hung; WLAN, Bluetooth and GNSS restarted) gets a
+# line with time and reason in a file that survives reboots; the number of lines is the count.
+ACTION=="change", SUBSYSTEM=="platform", ENV{CONSYS_RESET}=="?*", RUN+="/bin/sh -c 'mkdir -p /var/lib/lisbon && echo $$(date -u +%%FT%%TZ) $env{CONSYS_RESET} >> /var/lib/lisbon/consys-reset.log'"
