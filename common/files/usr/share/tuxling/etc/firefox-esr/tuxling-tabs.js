@@ -6,3 +6,7 @@
 // profile (about:mobile, about:config).
 pref("sidebar.revamp", true);
 pref("sidebar.verticalTabs", true);
+// Firefox remembers whether the tab strip was open and would start with it open, covering half of a narrow screen.
+// The locked value makes every start begin with the strip closed; the tab counter still opens and closes it. A
+// session restored after a crash keeps the state stored with that session.
+pref("sidebar.backupState", "{\"command\":\"\",\"panelOpen\":false,\"launcherExpanded\":false,\"launcherVisible\":true}", locked);
