@@ -21,6 +21,7 @@ CLASSES = [
     ("weckart", "kind of wake-up unknown or wrong"),
     ("ausfall", "failure after waking up"),
     ("akku", "charge level and battery gauge"),
+    ("eingabe", "swipes without effect"),
     ("fehler", "error messages (hint only)"),
 ]
 MIN_HOURS = 4
@@ -159,7 +160,7 @@ def main():
                 extra = e.get("daten", {})
                 keep = {k: extra[k] for k in ("ort", "wdt_status", "watchdog_bootstatus", "startupmode", "dauer_s",
                                               "halter", "wert", "s_nach_resume", "verbraucher", "zyklus", "pd_grund",
-                                              "gruende", "wann", "absturz") if k in extra}
+                                              "gruende", "wann", "absturz", "kante", "fenster", "antwort_s", "spaeter_offen") if k in extra}
                 print("          %s %s %s" % (e["zeit"][5:19], e["text"][:100],
                                               json.dumps(keep, ensure_ascii=False) if keep else ""))
     print()
