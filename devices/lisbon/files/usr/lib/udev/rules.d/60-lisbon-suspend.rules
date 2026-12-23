@@ -9,6 +9,9 @@ SUBSYSTEM=="platform", ENV{OF_COMPATIBLE_0}=="mediatek,mt6785-ccci", ENV{POWERDE
 # Received data (DPMAIF) wake as network: eccci reports this wake-up on the ccmni interface, the
 # connection stays up in the sleep (NetworkManager keep-connected-on-sleep).
 SUBSYSTEM=="net", KERNEL=="ccmni*", ENV{POWERDEVIL_WAKEUP_TYPE}="network"
+# While charging the PMIC watches the battery temperature in the sleep and wakes when the charging limits have to change:
+# dark like a timer.
+SUBSYSTEM=="platform", ENV{OF_COMPATIBLE_0}=="mediatek,mt6359-battery-thermal", ENV{POWERDEVIL_WAKEUP_TYPE}="timer"
 # The power key (PMIC key with wakeup-source) wakes as input: the display goes on, the phone sleeps afterwards
 # by the idle times of the profile (mtk-pmic-keys reports the wake-up on the key device).
 SUBSYSTEM=="platform", ENV{OF_COMPATIBLE_0}=="mediatek,mt6359-keys", ENV{POWERDEVIL_WAKEUP_TYPE}="input"
