@@ -8,7 +8,8 @@
 # (with yes an enrolled finger can also approve the enrolment of further fingers)
 ADMIN=no
 # A finger that does not unlock (rejected, or a touch while only the PIN unlocks): yes = the display goes on and shows
-# the reason; no = the display stays off, short vibration, the phone sleeps again at once
+# the reason; no = the display stays off, short vibration, the phone sleeps again at once. PowerDevil reads only
+# /etc/lisbon/fingerprint.conf, its default is the same.
 WAKE_DISPLAY=yes
 # Finger only if the PIN was entered in the last n hours; 0 = off
 PIN_AFTER_HOURS=0
