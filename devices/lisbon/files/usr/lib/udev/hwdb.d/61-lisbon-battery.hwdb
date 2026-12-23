@@ -1,0 +1,5 @@
+# Charge limit offered by UPower (start, end in %). The entry for every device in
+# 60-upower-battery.hwdb needs a DMI modalias, which this phone does not have.
+# Off until the user enables it.
+battery:battery:*:*
+ CHARGE_LIMIT=75,80
