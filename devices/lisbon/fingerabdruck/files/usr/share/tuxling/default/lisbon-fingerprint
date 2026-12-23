@@ -1,0 +1,15 @@
+# Fingerprint (theme fingerabdruck, docs/fingerabdruck.md): defaults. Own values in /etc/lisbon/fingerprint.conf
+# (same keys, read after this file; only root may change it). Read at every
+# request of pam_lisbon_finger (ADMIN, PIN_AFTER_HOURS) and at every finger result of PowerDevil (WAKE_DISPLAY).
+# Fixed: after the start the finger unlocks only when the PIN has been entered once; after 10 rejected
+# fingers only the PIN unlocks until the next unlock (max-tries in /etc/pam.d/kde-fingerprint).
+#
+# Finger also for administrator requests (polkit, sudo on the phone): yes | no
+# (with yes an enrolled finger can also approve the enrolment of further fingers)
+ADMIN=no
+# A finger that does not unlock (rejected, or a touch while only the PIN unlocks): yes = the display goes on and shows
+# the reason; no = the display stays off, short vibration, the phone sleeps again at once. PowerDevil reads only
+# /etc/lisbon/fingerprint.conf, its default is the same.
+WAKE_DISPLAY=yes
+# Finger only if the PIN was entered in the last n hours; 0 = off
+PIN_AFTER_HOURS=0

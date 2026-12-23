@@ -3,10 +3,13 @@
 # dev-mobicore.device, dev-mobicore\x2duser.device and sys-class-fingerprint-fpc_spi.device.
 SUBSYSTEM=="trustonic_tee", KERNEL=="mobicore|mobicore-user", TAG+="systemd"
 SUBSYSTEM=="fingerprint", KERNEL=="fpc_spi", TAG+="systemd", ENV{SYSTEMD_ALIAS}+="/sys/class/fingerprint/fpc_spi"
-# A finger wakes only while the lock screen waits for a finger (the bridge sets wakeup_enable).
-# After this wake-up PowerDevil leaves the display off until fprintd reports a result: a match switches it on,
-# a rejected finger too unless WECKEN=dunkel (/etc/lisbon/fingerabdruck.conf); without a result the
-# phone sleeps again after 5 s (powerdevil of pocket-debs).
+# The lock screen watches the interrupt line for touches while a finger does not unlock (device preset of
+# plasma-mobile, fingerprintTouchFile): it turns the display on and says why. The attribute only tells the level.
+SUBSYSTEM=="fingerprint", KERNEL=="fpc_spi", ACTION=="add|change", RUN+="/bin/chmod 0644 /sys/class/fingerprint/fpc_spi/irq"
+# A touch wakes the system (the bridge sets wakeup_enable). After this wake-up PowerDevil leaves the display off until
+# fprintd reports a result or the lock screen asks for the display: a match switches it on, any other touch too unless
+# WAKE_DISPLAY=no (/etc/lisbon/fingerprint.conf); without either the phone sleeps again after 5 s (powerdevil of
+# pocket-debs).
 SUBSYSTEM=="platform", ENV{OF_COMPATIBLE_0}=="motorola,lisbon-fpc-tee", ENV{POWERDEVIL_WAKEUP_TYPE}="biometric"
 # While no detection runs, the HAL reports gestures on the sensor as keys of an uinput device of its own
 # (FPC: uinput-fpc, Chipone: uinput-fpsensor). Nothing in the system uses them; the compositor would switch the

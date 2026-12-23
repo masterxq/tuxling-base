@@ -17,8 +17,9 @@
  * One operation at a time; a request while one runs gets ERR busy. A request that comes while an answered
  * operation still waits for the HAL to confirm its cancellation (a rejected finger) is held and served then.
  *
- * While an identification runs, the bridge sets wakeup_enable of the sensor (kernel driver lisbon-fpc), so a
- * touch can wake the system from sleep.
+ * While the HAL runs, the bridge keeps wakeup_enable of the sensor (kernel driver lisbon-fpc) set, so a touch can wake
+ * the system from sleep: during an identification, and also without one (the HAL then waits for gestures), when the
+ * lock screen answers the touch with the reason why a finger does not unlock.
  *
  * The template store of the HAL may become unreadable (new TEE firmware): if the HAL refuses it, the bridge moves it
  * aside (STORE.alt, one copy) and starts with an empty store; lisbon-fpc-abgleich then removes the prints fprintd
@@ -729,6 +730,24 @@ static int store_move_aside(void)
 	return 0;
 }
 
+static void set_wakeup(bool on)
+{
+	int fd;
+
+	if (st.wakeup == on)
+		return;
+	st.wakeup = on;
+	fd = open(WAKEUP_ENABLE, O_WRONLY | O_CLOEXEC);
+	if (fd < 0) {
+		if (errno != ENOENT)
+			logmsg("%s: %m", WAKEUP_ENABLE);
+		return;
+	}
+	if (write(fd, on ? "1" : "0", 1) != 1)
+		logmsg("%s: %m", WAKEUP_ENABLE);
+	close(fd);
+}
+
 static void hal_setup(uint32_t handle)
 {
 	st.hal = handle;
@@ -752,6 +771,7 @@ static void hal_setup(uint32_t handle)
 		}
 	}
 	st.ready = true;
+	set_wakeup(true);
 	logmsg("fingerprint HAL ready");
 }
 
@@ -847,24 +867,6 @@ static int gatekeeper(const char *mode, uint64_t challenge, uint8_t token[AUTH_T
 
 /* ------------------------------------------------------------------ operations (main thread) */
 
-static void set_wakeup(bool on)
-{
-	int fd;
-
-	if (st.wakeup == on)
-		return;
-	st.wakeup = on;
-	fd = open(WAKEUP_ENABLE, O_WRONLY | O_CLOEXEC);
-	if (fd < 0) {
-		if (errno != ENOENT)
-			logmsg("%s: %m", WAKEUP_ENABLE);
-		return;
-	}
-	if (write(fd, on ? "1" : "0", 1) != 1)
-		logmsg("%s: %m", WAKEUP_ENABLE);
-	close(fd);
-}
-
 static void client_command(const char *msg);
 
 static void op_end(void)
@@ -884,7 +886,6 @@ static void op_end(void)
 	st.cancel_sent = false;
 	st.answered = false;
 	st.deadline = 0;
-	set_wakeup(false);
 	if (st.pending[0]) {
 		memcpy(held, st.pending, sizeof(held));
 		st.pending[0] = 0;
@@ -954,7 +955,6 @@ static void cmd_identify(void)
 		op_end();
 		return;
 	}
-	set_wakeup(true);
 	logmsg("identify started");
 }
 
@@ -1057,7 +1057,6 @@ static void on_callback(uint32_t code, const uint32_t v[3])
 			op_end();	/* the HAL ends authentication after a match */
 		} else {
 			st.answered = true;	/* the HAL keeps scanning after a reject: stop it */
-			set_wakeup(false);
 			op_cancel();
 		}
 		break;

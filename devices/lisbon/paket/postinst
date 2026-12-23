@@ -17,6 +17,7 @@ configure)
 	if [ -d /run/systemd/system ]; then
 		systemctl daemon-reload || true
 		udevadm control --reload || true
+		udevadm trigger --action=change /sys/class/fingerprint/fpc_spi 2>/dev/null || true
 	fi
 	;;
 esac

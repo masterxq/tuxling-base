@@ -1,4 +1,4 @@
-Name: Fingerabdruck fuer Admin-Abfragen (lisbon, ADMIN in /etc/lisbon/fingerabdruck.conf)
+Name: Fingerprint for administrator prompts (lisbon, ADMIN in /etc/lisbon/fingerprint.conf)
 Default: yes
 Priority: 270
 Auth-Type: Primary

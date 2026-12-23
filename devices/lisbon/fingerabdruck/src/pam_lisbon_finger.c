@@ -3,23 +3,23 @@
  * pam_lisbon_finger: rules for the fingerprint of the phone, stacked around pam_fprintd (docs/fingerabdruck.md).
  * The module never talks to fprintd; pam_fprintd does that in the same stack.
  *
- * Settings (static, root only): defaults in /usr/share/tuxling/default/lisbon-fingerabdruck, then
- * /etc/lisbon/fingerabdruck.conf (a key there overrides the default), KEY=VALUE lines, '#' starts a comment.
- *   ADMIN=ja|nein            fingerprint also for administrator prompts (polkit, sudo); default nein
- *   PIN_NACH_STUNDEN=<n>     the fingerprint needs a PIN entry within the last n hours; 0 = off (default)
+ * Settings (static, root only): defaults in /usr/share/tuxling/default/lisbon-fingerprint, then
+ * /etc/lisbon/fingerprint.conf (a key there overrides the default), KEY=VALUE lines, '#' starts a comment.
+ *   ADMIN=yes|no            fingerprint also for administrator prompts (polkit, sudo); default no
+ *   PIN_AFTER_HOURS=<n>     the fingerprint needs a PIN entry within the last n hours; 0 = off (default)
  * The fingerprint works only after the PIN was entered once since the start of the session.
  *
  * Module arguments (one per line):
- *   regeln     the fingerprint is allowed (PAM_SUCCESS); otherwise an info message says why and the module returns
+ *   rules      the fingerprint is allowed (PAM_SUCCESS); otherwise an info message says why and the module returns
  *              PAM_AUTHINFO_UNAVAIL, which makes the screen locker leave the fingerprint off until it is unlocked.
- *   gesperrt   reached after pam_fprintd used up its tries: info message, PAM_AUTHINFO_UNAVAIL.
- *   nicht-bereit
+ *   exhausted  reached after pam_fprintd used up its tries: info message, PAM_AUTHINFO_UNAVAIL.
+ *   not-ready
  *              reached when pam_fprintd reported itself unavailable: info message (no fingerprint enrolled, or the
  *              reader is not ready), PAM_AUTHINFO_UNAVAIL.
- *   admin      in common-auth before pam_fprintd: PAM_SUCCESS for the services polkit-1, sudo and sudo-i when ADMIN=ja
+ *   admin      in common-auth before pam_fprintd: PAM_SUCCESS for the services polkit-1, sudo and sudo-i when ADMIN=yes
  *              and the rules allow the fingerprint, otherwise PAM_IGNORE (the stack skips pam_fprintd).
  *   pin        in common-auth after pam_unix (reached only on success): for the screen locker's service "kde" it
- *              records the PIN entry (/run/user/<uid>/lisbon-fingerabdruck-pin, its mtime).
+ *              records the PIN entry (/run/user/<uid>/lisbon-fingerprint-pin, its mtime).
  *
  * The info message before PAM_AUTHINFO_UNAVAIL is the last message of the stack; the lock screen shows it as the
  * reason why the fingerprint does not unlock.
@@ -46,10 +46,10 @@
 #include <systemd/sd-bus.h>
 
 static const char *const conf_files[] = {
-	"/usr/share/tuxling/default/lisbon-fingerabdruck",
-	"/etc/lisbon/fingerabdruck.conf",
+	"/usr/share/tuxling/default/lisbon-fingerprint",
+	"/etc/lisbon/fingerprint.conf",
 };
-#define PIN_RECORD "lisbon-fingerabdruck-pin"
+#define PIN_RECORD "lisbon-fingerprint-pin"
 
 struct conf {
 	bool admin;
@@ -75,15 +75,15 @@ static const char *text(enum text t)
 {
 	/* T_PIN_AFTER_HOURS takes one number */
 	static const char *const de[] = {
-		[T_TOO_MANY] = "Fingerprint not recognised too many times.",
-		[T_PIN_AFTER_START] = "After a restart the PIN is required first.",
-		[T_PIN_AFTER_HOUR] = "After one hour without the PIN, the PIN is required again.",
-		[T_PIN_AFTER_HOURS] = "After %d hours without the PIN, the PIN is required again.",
-		[T_NO_PRINTS] = "No fingerprint enrolled.",
-		[T_NOT_READY] = "The fingerprint sensor is not ready.",
+		[T_TOO_MANY] = "Finger zu oft nicht erkannt, jetzt ist die PIN nötig.",
+		[T_PIN_AFTER_START] = "Nach einem Neustart ist zuerst die PIN nötig.",
+		[T_PIN_AFTER_HOUR] = "Nach einer Stunde ohne PIN ist die PIN wieder nötig.",
+		[T_PIN_AFTER_HOURS] = "Nach %d Stunden ohne PIN ist die PIN wieder nötig.",
+		[T_NO_PRINTS] = "Kein Fingerabdruck registriert.",
+		[T_NOT_READY] = "Der Fingerabdrucksensor ist nicht bereit.",
 	};
 	static const char *const en[] = {
-		[T_TOO_MANY] = "Fingerprint not recognized too often.",
+		[T_TOO_MANY] = "Finger not recognized too many times, the PIN is needed now.",
 		[T_PIN_AFTER_START] = "After a restart the PIN is needed first.",
 		[T_PIN_AFTER_HOUR] = "After an hour without the PIN the PIN is needed again.",
 		[T_PIN_AFTER_HOURS] = "After %d hours without the PIN the PIN is needed again.",
@@ -115,12 +115,12 @@ static void read_conf_file(pam_handle_t *pamh, const char *name, struct conf *c)
 		*v++ = 0;
 		v[strcspn(v, " \t\r\n#")] = 0;
 		if (!strcmp(k, "ADMIN")) {
-			c->admin = !strcmp(v, "ja");
-		} else if (!strcmp(k, "PIN_NACH_STUNDEN")) {
+			c->admin = !strcmp(v, "yes");
+		} else if (!strcmp(k, "PIN_AFTER_HOURS")) {
 			long n = strtol(v, &end, 10);
 
 			if (*end || end == v || n < 0 || n > 24 * 365)
-				pam_syslog(pamh, LOG_WARNING, "%s: PIN_NACH_STUNDEN=%s ignored", name, v);
+				pam_syslog(pamh, LOG_WARNING, "%s: PIN_AFTER_HOURS=%s ignored", name, v);
 			else
 				c->pin_hours = (int)n;
 		}
@@ -259,12 +259,12 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, cons
 
 	(void)flags;
 	if (argc != 1) {
-		pam_syslog(pamh, LOG_ERR, "one argument expected: regeln, gesperrt, nicht-bereit, admin or pin");
+		pam_syslog(pamh, LOG_ERR, "one argument expected: rules, exhausted, not-ready, admin or pin");
 		return PAM_SERVICE_ERR;
 	}
 	read_conf(pamh, &c);
 
-	if (!strcmp(argv[0], "regeln")) {
+	if (!strcmp(argv[0], "rules")) {
 		if (allowed(pamh, &c, &why) < 0) {
 			if (why == T_PIN_AFTER_HOURS && c.pin_hours == 1)
 				pam_info(pamh, "%s", text(T_PIN_AFTER_HOUR));
@@ -276,12 +276,12 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, cons
 		}
 		return PAM_SUCCESS;
 	}
-	if (!strcmp(argv[0], "gesperrt")) {
+	if (!strcmp(argv[0], "exhausted")) {
 		pam_syslog(pamh, LOG_NOTICE, "fingerprint tries used up, only the PIN unlocks now");
 		pam_info(pamh, "%s", text(T_TOO_MANY));
 		return PAM_AUTHINFO_UNAVAIL;
 	}
-	if (!strcmp(argv[0], "nicht-bereit")) {
+	if (!strcmp(argv[0], "not-ready")) {
 		pam_info(pamh, "%s", text(not_ready_reason(pamh)));
 		return PAM_AUTHINFO_UNAVAIL;
 	}
