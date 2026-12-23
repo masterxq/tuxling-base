@@ -8,7 +8,7 @@ SUBSYSTEM=="fingerprint", KERNEL=="fpc_spi", TAG+="systemd", ENV{SYSTEMD_ALIAS}+
 SUBSYSTEM=="fingerprint", KERNEL=="fpc_spi", ACTION=="add|change", RUN+="/bin/chmod 0644 /sys/class/fingerprint/fpc_spi/irq"
 # A touch wakes the system (the bridge sets wakeup_enable). After this wake-up PowerDevil leaves the display off until
 # fprintd reports a result or the lock screen asks for the display: a match switches it on, any other touch too unless
-# WECKEN=dunkel (/etc/lisbon/fingerabdruck.conf); without either the phone sleeps again after 5 s (powerdevil of
+# WAKE_DISPLAY=no (/etc/lisbon/fingerprint.conf); without either the phone sleeps again after 5 s (powerdevil of
 # pocket-debs).
 SUBSYSTEM=="platform", ENV{OF_COMPATIBLE_0}=="motorola,lisbon-fpc-tee", ENV{POWERDEVIL_WAKEUP_TYPE}="biometric"
 # While no detection runs, the HAL reports gestures on the sensor as keys of an uinput device of its own

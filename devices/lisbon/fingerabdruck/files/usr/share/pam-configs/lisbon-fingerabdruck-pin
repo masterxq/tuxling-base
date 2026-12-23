@@ -1,4 +1,4 @@
-Name: Fingerabdruck: PIN-Eingabe am Sperrbildschirm vermerken (lisbon)
+Name: Fingerprint: record the PIN entry at the lock screen (lisbon)
 Default: yes
 Priority: 0
 Auth-Type: Additional
