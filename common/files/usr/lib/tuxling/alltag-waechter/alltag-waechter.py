@@ -12,7 +12,7 @@ faults of everyday use in DATA (default /var/lib/alltag-waechter):
   abstuerze/     the journal lines around a crash (kernel oops/BUG/panic, a program that crashed)
 Classes: reset, absturz (a program or the kernel crashed, a main process restarted), wach (awake without a named reason), abbruch (aborted suspend), anzeige (display on without input,
 call or alarm), weckart (unknown or wrongly classified wakeup), ausfall (service or driver lost after a resume),
-akku (charge level and its display), fehler (kernel and service error messages), info.
+akku (charge level and its display), eingabe (a swipe from the top edge that did not open the action drawer), fehler (kernel and service error messages), info.
 Device values come from /usr/share/tuxling/default/tuxling-alltag of the device package, overridden by
 /etc/default/tuxling-alltag (lines KEY=VALUE, shell quoting):
   IRQ_<type>=<regex>  wakeup interrupt classes in file order, the first match wins (type: network, telephony,
@@ -30,6 +30,7 @@ import fcntl
 import glob
 import json
 import os
+import pwd
 import queue
 import re
 import select
@@ -52,6 +53,9 @@ HOLDER_LIMIT = 900          # a named holder keeping the display-off system awak
 DISPLAY_IDLE_LIMIT = 900    # display on without input this long
 CHECK_EVERY = 60            # health check interval while awake
 INPUT_BEFORE = 3.0          # input this close before the display turned on explains it
+DRAWER_AFTER = (0.3, 1.0)   # the action drawer is asked this long after a swipe from the top edge
+
+WINDOW_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fenster.js")     # run by KWin
 
 DEVICE_FILES = ["/usr/share/tuxling/default/tuxling-alltag", "/etc/default/tuxling-alltag"]
 
@@ -105,6 +109,13 @@ EV_KEY = 1
 BTN_TOUCH = 0x14a
 EVIOCSCLOCKID = 0x400445a0
 INPUT_EVENT = struct.Struct("llHHi")
+EV_SYN, EV_ABS = 0, 3
+ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 0x2f, 0x35, 0x36, 0x39
+EVIOCGABS = 0x80184540      # + axis, struct input_absinfo
+
+# The edge of the panel at the top of the picture, by the rotation KScreen names. Upside down is left out: the
+# gestures of the navigation come from that edge otherwise, and each would ask the shell.
+TOP_EDGE = {1: "top", 2: "left", 8: "right"}
 
 
 def now_wall():
@@ -136,6 +147,70 @@ def wall_str(t):
 
 def template(msg):
     return re.sub(r"0x[0-9a-fA-F]+|\d+", "N", msg)[:160]
+
+
+def user_run(cmd, timeout=10):
+    """A command on the session bus of the user, "" on an error."""
+    try:
+        pw = pwd.getpwnam(USER)
+        env = {"PATH": "/usr/bin:/bin", "HOME": pw.pw_dir,
+               "LANG": "C.UTF-8", "XDG_RUNTIME_DIR": "/run/user/%d" % pw.pw_uid,
+               "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/%d/bus" % pw.pw_uid,
+               "WAYLAND_DISPLAY": "wayland-0", "QT_QPA_PLATFORM": "wayland"}
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd="/",
+                              user=pw.pw_uid, group=pw.pw_gid, extra_groups=[]).stdout.strip()
+    except (KeyError, OSError, subprocess.SubprocessError):
+        return ""
+
+
+class Swipe:
+    """Follows a single finger on a touchscreen; feed() returns the edge a finished swipe came from."""
+    EDGE = 0.025        # the swipe starts this close to the edge (share of the side): the height of the status bar
+    LENGTH = 0.15       # and goes this far into the screen
+
+    def __init__(self, fd):
+        self.size = []
+        for axis in (ABS_MT_POSITION_X, ABS_MT_POSITION_Y):
+            info = fcntl.ioctl(fd, EVIOCGABS + axis, bytes(24))
+            self.size.append(struct.unpack("6i", info)[2] or 1)
+        self.pos = [0, 0]
+        self.slot = 0
+        self.start = None       # position at the press, None without a finger
+        self.pressed = False    # press in the current frame
+        self.single = True
+
+    def feed(self, typ, code, val):
+        if typ == EV_SYN:
+            if self.pressed:
+                self.start, self.pressed = list(self.pos), False
+        elif typ != EV_ABS:
+            return None
+        elif code == ABS_MT_SLOT:
+            self.slot = val
+        elif self.slot:
+            self.single = False
+        elif code == ABS_MT_POSITION_X:
+            self.pos[0] = val
+        elif code == ABS_MT_POSITION_Y:
+            self.pos[1] = val
+        elif code == ABS_MT_TRACKING_ID:
+            if val >= 0:
+                self.pressed = self.single = True
+            else:
+                start, self.start = self.start, None
+                if start and self.single:
+                    return self.edge(start)
+        return None
+
+    def edge(self, start):
+        x, y = (a / b for a, b in zip(start, self.size))
+        dx, dy = ((b - a) / c for a, b, c in zip(start, self.pos, self.size))
+        if abs(dy) * self.size[1] > abs(dx) * self.size[0]:
+            if abs(dy) >= self.LENGTH:
+                return "top" if y <= self.EDGE and dy > 0 else "bottom" if y >= 1 - self.EDGE and dy < 0 else None
+        elif abs(dx) >= self.LENGTH:
+            return "left" if x <= self.EDGE and dx > 0 else "right" if x >= 1 - self.EDGE and dx < 0 else None
+        return None
 
 
 class Output:
@@ -170,6 +245,7 @@ class Watcher:
     def __init__(self):
         self.out = Output()
         self.q = queue.Queue()
+        self.swipes = queue.Queue()     # (mono, edge) of the swipes from an edge of the panel
         self.boot = read("/proc/sys/kernel/random/boot_id", "")
         self.state = self.load_state()
         self.counts = {}
@@ -444,6 +520,7 @@ class Watcher:
 
     def input_reader(self):
         fds = {}
+        swipes = {}
         while True:
             for dev in glob.glob("/dev/input/event*"):
                 if dev in fds.values():
@@ -457,6 +534,10 @@ class Watcher:
                 except OSError:
                     continue
                 fds[fd] = dev
+                try:
+                    swipes[fd] = Swipe(fd)
+                except OSError:
+                    swipes.pop(fd, None)    # no touchscreen
                 self.q.put(("idev", dev, name))
             try:
                 ready, _, _ = select.select(list(fds), [], [], 60)
@@ -474,6 +555,80 @@ class Watcher:
                     sec, usec, typ, code, val = INPUT_EVENT.unpack_from(data, off)
                     if typ == EV_KEY and val == 1:
                         self.q.put(("in", sec + usec / 1e6, name, "touch" if code == BTN_TOUCH else code))
+                    if fd in swipes:
+                        edge = swipes[fd].feed(typ, code, val)
+                        if edge in TOP_EDGE.values():
+                            self.swipes.put((sec + usec / 1e6, edge))
+
+    # ---------- action drawer ----------
+    @staticmethod
+    def top_edge():
+        """The edge of the panel at the top of the picture, by the rotation of the built-in display."""
+        try:
+            for out in json.loads(user_run(["kscreen-doctor", "-j"]))["outputs"]:
+                if out["name"].startswith("DSI"):
+                    return TOP_EDGE.get(out["rotation"])
+        except (ValueError, KeyError, TypeError):
+            pass
+        return None
+
+    @staticmethod
+    def drawer_open():
+        out = user_run(["busctl", "--user", "--timeout=8", "call", "org.kde.plasmashell", "/Mobile",
+                        "org.kde.plasmashell", "isActionDrawerOpen"])
+        return {"b true": True, "b false": False}.get(out)
+
+    @staticmethod
+    def active_window():
+        """Class of the active window, with "(fullscreen)"; KWin tells it only to a script, through the journal."""
+        name = "tuxling-alltag-%d" % time.monotonic_ns()
+        kwin = ["busctl", "--user", "call", "org.kde.KWin"]
+        since = "@%.3f" % (now_wall() - 0.5)
+        num = user_run(kwin + ["/Scripting", "org.kde.kwin.Scripting", "loadScript", "ss", WINDOW_SCRIPT, name])
+        if not num.startswith("i ") or num == "i -1":
+            return "?"
+        user_run(kwin + ["/Scripting/Script" + num[2:], "org.kde.kwin.Script", "run"])
+        time.sleep(0.3)
+        user_run(kwin + ["/Scripting", "org.kde.kwin.Scripting", "unloadScript", "s", name])
+        out = re.findall(r"tuxling-alltag window: (.*)", run(["journalctl", "-o", "cat", "--since", since,
+                                                               "--grep", "tuxling-alltag window: "]))
+        return out[-1].strip() if out else "?"
+
+    def swipe_check(self):
+        """Own thread: did a swipe from the top edge open the action drawer? Asks only after such a swipe."""
+        while True:
+            t, edge = self.swipes.get()
+            is_open, answer = False, 0.0
+            for after in DRAWER_AFTER:      # again later: a busy shell opens it late
+                time.sleep(max(0.0, t + after - mono()))
+                asked = mono()
+                is_open = self.drawer_open()
+                answer = max(answer, mono() - asked)
+                if is_open:
+                    break
+            if is_open or not self.swipes.empty():
+                continue    # all is well, or the next swipe came right away
+            if user_run(["busctl", "--user", "call", "org.freedesktop.ScreenSaver", "/ScreenSaver",
+                         "org.freedesktop.ScreenSaver", "GetActive"]) != "b false":
+                continue    # the lock screen has a drawer of its own
+            if edge != self.top_edge():
+                continue
+            data = {"kante": edge, "fenster": self.active_window(), "antwort_s": round(answer, 2),
+                    "last": (read("/proc/loadavg", "") or "").split(" ")[0]}
+            data["spaeter_offen"] = self.drawer_open()
+            self.q.put(("swipe", t, data))
+
+    def on_swipe(self, t, data):
+        if self.last_exit is not None and t > self.last_exit:
+            data["s_nach_resume"] = round(t - self.last_exit, 1)
+        severity, text = "hinweis", "swipe from the top did not open the action drawer"
+        if self.test_holder(self.holders_now()):
+            severity = "info"
+        elif data["spaeter_offen"]:
+            text = "swipe from the top opened the action drawer late"
+        elif data["fenster"].endswith("(fullscreen)"):
+            severity = "info"   # the application may take the first swipe
+        self.event("eingabe", severity, text, key="schublade-" + text, **data)
 
     # ---------- journal ----------
     def on_journal(self, e):
@@ -1113,6 +1268,7 @@ class Watcher:
         self.ws_resume = self.wakeup_sources()
         threading.Thread(target=self.journal_reader, daemon=True).start()
         threading.Thread(target=self.input_reader, daemon=True).start()
+        threading.Thread(target=self.swipe_check, daemon=True).start()
         last_save = mono()
         while True:
             try:
@@ -1127,6 +1283,8 @@ class Watcher:
                     self.last_input = max(self.last_input, item[1])
                     if len(self.inputs) > 400:
                         del self.inputs[:200]
+                elif item[0] == "swipe":
+                    self.on_swipe(*item[1:])
                 elif item[0] == "idev":
                     pass
                 if not self.q.empty():
