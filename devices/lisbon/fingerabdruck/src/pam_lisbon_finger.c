@@ -75,15 +75,15 @@ static const char *text(enum text t)
 {
 	/* T_PIN_AFTER_HOURS takes one number */
 	static const char *const de[] = {
-		[T_TOO_MANY] = "Fingerprint not recognised too many times.",
-		[T_PIN_AFTER_START] = "After a restart the PIN is required first.",
-		[T_PIN_AFTER_HOUR] = "After one hour without the PIN, the PIN is required again.",
-		[T_PIN_AFTER_HOURS] = "After %d hours without the PIN, the PIN is required again.",
-		[T_NO_PRINTS] = "No fingerprint enrolled.",
-		[T_NOT_READY] = "The fingerprint sensor is not ready.",
+		[T_TOO_MANY] = "Finger zu oft nicht erkannt, jetzt ist die PIN nötig.",
+		[T_PIN_AFTER_START] = "Nach einem Neustart ist zuerst die PIN nötig.",
+		[T_PIN_AFTER_HOUR] = "Nach einer Stunde ohne PIN ist die PIN wieder nötig.",
+		[T_PIN_AFTER_HOURS] = "Nach %d Stunden ohne PIN ist die PIN wieder nötig.",
+		[T_NO_PRINTS] = "Kein Fingerabdruck registriert.",
+		[T_NOT_READY] = "Der Fingerabdrucksensor ist nicht bereit.",
 	};
 	static const char *const en[] = {
-		[T_TOO_MANY] = "Fingerprint not recognized too often.",
+		[T_TOO_MANY] = "Finger not recognized too many times, the PIN is needed now.",
 		[T_PIN_AFTER_START] = "After a restart the PIN is needed first.",
 		[T_PIN_AFTER_HOUR] = "After an hour without the PIN the PIN is needed again.",
 		[T_PIN_AFTER_HOURS] = "After %d hours without the PIN the PIN is needed again.",
