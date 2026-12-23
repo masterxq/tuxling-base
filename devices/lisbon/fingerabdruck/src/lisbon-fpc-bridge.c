@@ -730,6 +730,24 @@ static int store_move_aside(void)
 	return 0;
 }
 
+static void set_wakeup(bool on)
+{
+	int fd;
+
+	if (st.wakeup == on)
+		return;
+	st.wakeup = on;
+	fd = open(WAKEUP_ENABLE, O_WRONLY | O_CLOEXEC);
+	if (fd < 0) {
+		if (errno != ENOENT)
+			logmsg("%s: %m", WAKEUP_ENABLE);
+		return;
+	}
+	if (write(fd, on ? "1" : "0", 1) != 1)
+		logmsg("%s: %m", WAKEUP_ENABLE);
+	close(fd);
+}
+
 static void hal_setup(uint32_t handle)
 {
 	st.hal = handle;
@@ -848,24 +866,6 @@ static int gatekeeper(const char *mode, uint64_t challenge, uint8_t token[AUTH_T
 }
 
 /* ------------------------------------------------------------------ operations (main thread) */
-
-static void set_wakeup(bool on)
-{
-	int fd;
-
-	if (st.wakeup == on)
-		return;
-	st.wakeup = on;
-	fd = open(WAKEUP_ENABLE, O_WRONLY | O_CLOEXEC);
-	if (fd < 0) {
-		if (errno != ENOENT)
-			logmsg("%s: %m", WAKEUP_ENABLE);
-		return;
-	}
-	if (write(fd, on ? "1" : "0", 1) != 1)
-		logmsg("%s: %m", WAKEUP_ENABLE);
-	close(fd);
-}
 
 static void client_command(const char *msg);
 
