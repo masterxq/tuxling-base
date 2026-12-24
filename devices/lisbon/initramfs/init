@@ -46,23 +46,20 @@
 # the rw mount fails, switch_root fails, or 3 starts in a row without the report lisbon-bootok (see above).
 #
 # Charger mode (only W/M without lisbon.debug): with a charger plugged into the switched-off phone lk
-#   starts with androidboot.mode=charger. The initramfs then stays (charger driver + temperature
-#   guard in the kernel, charge_watch, charge level on tty0, USB shell/telnet stay on) and changes
-#   into the system only on: finger 3 s on the display / power key 2 s (only with the key driver) /
-#   "lisbon-weiter" over USB / PC on USB (gadget configured) after 120 s / error (no charger) after
-#   30 s / charger unplugged (default: go on starting; lisbon.charger_unplug=poweroff|boot|stay or the file
-#   /etc/lisbon/charger-unplug in the rootfs). Switch off: lisbon.nocharger or /etc/lisbon/no-charger-mode.
-#   In charger mode: brightness low, very low after a short time, bright on a touch
-#   (lisbon.chg_bl=<start>,<dim>,<touched>,<seconds>, default 200,20,400,20; never 0 = standby),
-#   CPUs 2-7 offline (lisbon.chg_cpus=all leaves all on), current measurement (lisbon-strom) in the log.
-#   PSCI idle cpu-off is on in charger mode (lisbon.chg_cpuidle=0 leaves it off), off again at the end.
-#   At the end: brightness as before, CPUs online again and the start goes on into the system. CPU_ON after
-#   CPU_OFF works only with the SiP call POWER_DOWN_CORE (mtk_cpu_sip.power_down_core=1, default on
-#   lisbon); if it is off, or with lisbon.chg_exit=reboot: clean restart (reboot -f, nothing mounted
-#   rw) instead of CPU_ON; lisbon.chg_exit=keep: go on with the remaining cores.
+#   starts with androidboot.mode=charger. The initramfs then stays and shows tuxling-screen (speedometer of the
+#   charging power; dark after 20 s, a touch or a short press of the power key shows it again). It charges like the
+#   running system: USB Power Delivery (tcpci_mt6360), limits and temperature guard in the kernel, the charging limit
+#   the user has set. CPUs 2-7 are offline, PSCI idle cpu-off is on (lisbon.chg_cpus=all, lisbon.chg_cpuidle=0).
+#   It ends with the power key held for 2 s or "lisbon-weiter" over USB: the system starts; when the charger is
+#   unplugged: the phone switches off (lisbon.charger_unplug=boot or the file /etc/lisbon/charger-unplug in the
+#   rootfs: starts instead). Switch off: lisbon.nocharger or /etc/lisbon/no-charger-mode.
+#   At the end the CPUs come online again and the start goes on into the system. CPU_ON after CPU_OFF works only with
+#   the SiP call POWER_DOWN_CORE (mtk_cpu_sip.power_down_core=1, default on lisbon); if it is off, or with
+#   lisbon.chg_exit=reboot: clean restart (reboot -f, nothing mounted rw) instead of CPU_ON; lisbon.chg_exit=keep:
+#   go on with the remaining cores.
 # Test switch of the charger mode: lisbon.charger_test=<s> forces the charger mode without the mark of lk,
 #   the start goes on after <s> seconds at the latest (30..900, default 180), charger unplugged -> always
-#   go on, PC rule (120 s) off; lisbon-weiter / finger 3 s end it earlier.
+#   go on; lisbon-weiter / the power key held for 2 s end it earlier.
 #   If the test ends with a restart, "LISBON-CHG-TEST-NEUSTART" is written to pmsg (pstore); if the next
 #   start finds this line in /sys/fs/pstore/pmsg-ramoops-*, it runs through without the test charger mode.
 #
@@ -755,65 +752,28 @@ switch_to_root() {
 # Charger mode (androidboot.mode=charger from lk): see the head. Returns = go on starting normally.
 # Read-only except for the charger alarm in charge_watch; /mnt/root is still mounted ro here.
 # ------------------------------------------------------------------------------------------------
-charger_screen() {   # charger_screen <line of lisbon-power -l> <hint> [<info line>]
-	cap=$(echo "$1" | sed -n 's/.* cap=\([^ ]*\).*/\1/p')
-	mv=$(echo "$1" | sed -n 's/.*bat_mV=\([^ ]*\).*/\1/p')
-	tc=$(echo "$1" | sed -n 's/.*temp_mC=\(-\{0,1\}[0-9]*\).*/\1/p')
-	st=$(echo "$1" | sed -n 's/.* status=\([^ ]*\).*/\1/p')
-	case "$st" in Charging) st="charging" ;; Full) st="full" ;; Not*) st="paused" ;; Discharging) st="no charge current" ;; esac
-	[ -n "$tc" ] && [ "$tc" != "-" ] && tc="$((tc / 1000)),$(( (tc < 0 ? -tc : tc) % 1000 / 100)) C" || tc="? C"
-	{
-		printf '\033[2J\033[H\033[?25l\n\n'
-		echo "   LADEMODUS"
-		echo
-		echo "   Battery ${cap:-?} %   (estimated from the voltage)"
-		echo "           ${mv:-?} mV   $tc"
-		echo "   Status  ${st:-?}"
-		[ -n "$3" ] && echo "           $3"
-		echo
-		echo "   Continue into the system:"
-		echo "     hold a finger on the display for 3 s"
-		echo "     (power key 2 s, if the key driver is active)"
-		echo "     or over USB: lisbon-weiter"
-		echo
-		echo "   $2"
-	} > /dev/tty0 2>/dev/null
+# Language of the screen: the choice of the user in Plasma, else that of the system
+chg_lang() {
+	for f in $SYS/home/*/.config/plasma-localerc $SYS/etc/locale.conf; do
+		l=$(sed -n 's/^LANG=//p' $f 2>/dev/null | head -n1)
+		[ -n "$l" ] && { echo "$l"; return; }
+	done
+	echo en
 }
 
-# Input current by source (BC1.2, usb_type of the charger driver): wall charger/charging port 1200 mA, else 700 mA
-# (DT default). Same rule as /usr/libexec/lisbon/charge-watch in the rootfs; off with lisbon.noaicrauto.
-aicr_auto() {
-	[ -n "$C" ] && ! has lisbon.noaicrauto || return 0
-	t=$(sed -n 's/.*\[\(.*\)\].*/\1/p' $C/usb_type 2>/dev/null)
-	case "$t" in DCP|CDP) want=1200000 ;; *) want=700000 ;; esac
-	[ "$(cat $C/online 2>/dev/null)" = 1 ] || want=700000
-	have=$(cat $C/input_current_limit 2>/dev/null)
-	if [ -n "$have" ] && [ "$have" != "$want" ]; then
-		echo $want > $C/input_current_limit 2>/dev/null && log "step=charger input current $have -> $want uA (source ${t:-?})"
-	fi
+# The charging limit as UPower keeps it for the running system: 1 in its state file = on, the thresholds come from the
+# battery hwdb. The kernel starts with 0/100.
+chg_limit() {
+	[ "$(cat $SYS/var/lib/upower/charging-threshold-status 2>/dev/null)" = 1 ] || return 0
+	b=/sys/class/power_supply/$(chg_bat_psy)
+	l=$(cat $SYS/usr/lib/udev/hwdb.d/61-lisbon-battery.hwdb $SYS/etc/udev/hwdb.d/61-lisbon-battery.hwdb 2>/dev/null \
+		| sed -n 's/^ *CHARGE_LIMIT=\([0-9]*,[0-9]*\).*/\1/p' | tail -n1)
+	[ -n "$l" ] || l=75,80
+	echo ${l#*,} > $b/charge_control_end_threshold 2>/dev/null \
+		&& echo ${l%,*} > $b/charge_control_start_threshold 2>/dev/null \
+		&& log "step=charger charging limit $l" || log "step=charger charging limit $l refused"
 }
 
-# Brightness in charger mode (backlight AW99703; without driver/DT node nothing happens). Never 0:
-# the standby of the AW99703 is untested.
-chg_bl_init() {
-	BL=""; BLCUR=""; BL0=""
-	BL_START=200; BL_DIM=20; BL_TOUCH=400; BL_SECS=20
-	for b in /sys/class/backlight/*; do [ -w "$b/brightness" ] && BL=$b && break; done
-	[ -n "$BL" ] || { log "step=charger no backlight device, brightness stays"; return 0; }
-	BL0=$(cat $BL/brightness 2>/dev/null)
-	set -- $(val lisbon.chg_bl | tr ',' ' ')
-	if [ $# = 4 ]; then
-		ok=1
-		for x in "$@"; do case "$x" in ''|*[!0-9]*) ok=0 ;; *) [ "$x" -ge 1 ] && [ "$x" -le 2047 ] || ok=0 ;; esac; done
-		[ $ok = 1 ] && { BL_START=$1; BL_DIM=$2; BL_TOUCH=$3; BL_SECS=$4; } || log "step=charger lisbon.chg_bl invalid, default values"
-	fi
-	log "step=charger brightness before=$BL0 start=$BL_START dim=$BL_DIM touched=$BL_TOUCH after=${BL_SECS}s"
-	chg_bl_set $BL_START
-}
-chg_bl_set() {
-	[ -n "$BL" ] && [ "$1" != "$BLCUR" ] || return 0
-	echo "$1" > $BL/brightness 2>/dev/null && BLCUR=$1 && log "step=charger brightness $1"
-}
 # CPUs 2-7 offline in charger mode (PSCI CPU_OFF). Remembers which ones it switched off itself.
 chg_cpus_off() {
 	CPUOFF=""
@@ -869,85 +829,42 @@ charger_mode() {
 	if [ -n "$CT" ]; then
 		[ -e $CE/no-charger-mode ] && log "step=charger TEST: /etc/lisbon/no-charger-mode is ignored in the test"
 	elif [ -e $CE/no-charger-mode ]; then log "step=charger off (/etc/lisbon/no-charger-mode)"; return 0; fi
-	[ -n "$CHN" ] || log "step=charger no charger node found in the DTB, looking for power_supply mt6360-chg anyway"
 	UNPLUG=$(val lisbon.charger_unplug) || UNPLUG=$(head -n1 $CE/charger-unplug 2>/dev/null)
-	case "$UNPLUG" in poweroff|boot|stay) ;; *) UNPLUG=boot ;; esac
-	[ -n "$CT" ] && UNPLUG=boot
+	case "$UNPLUG" in poweroff|boot) ;; *) UNPLUG=poweroff ;; esac
 	if [ -n "$CT" ]; then
+		UNPLUG=boot
 		log "step=charger TEST start (lisbon.charger_test, going on after ${CT}s at the latest, charger unplugged -> boot, mode=$(val androidboot.mode || echo -))"
 	else
 		log "step=charger start (bootreason=$(val androidboot.bootreason || echo -), charger unplugged -> $UNPLUG)"
 	fi
 	for p in $TOUCHPID $CHGPID; do wait $p 2>/dev/null; done
-	# wait for the charger driver: mt6360-chg binds asynchronously (I2C, IIO, thermal zone; probe deferral),
-	# time limit lisbon.chg_wait=<s> (default 20 s with DT node, 10 s without; 1..120)
-	CW=$(val lisbon.chg_wait); case "$CW" in ''|*[!0-9]*) CW="" ;; esac
-	[ -n "$CW" ] || { [ -n "$CHN" ] && CW=20 || CW=10; }
-	[ "$CW" -lt 1 ] && CW=1; [ "$CW" -gt 120 ] && CW=120
-	C=""; i=0
-	while :; do
-		for p in /sys/class/power_supply/mt6360-chg*; do [ -e "$p" ] && C=$p; done
-		[ -n "$C" ] && break
-		[ $i -ge $((CW * 2)) ] && break
-		usleep 500000; i=$((i + 1))
-	done
-	if [ -z "$C" ]; then
-		if [ -z "$CHN" ]; then
-			log "step=charger no charger (DTB and power_supply) after ${CW}s -> normal start"
-			return 0
-		fi
-		log "step=charger no charger driver (mt6360-chg) after ${CW}s -> normal start in 30 s"
-		tty "charge mode: no charger driver, normal start in 30 s"
-		sleep 30
-		return 0
+	SYS=/mnt/root/mobian
+	# The type C port driver negotiates USB Power Delivery; the charger driver follows the contract by itself
+	if [ -f /lib/lisbon-typec/tcpci_mt6360.ko ]; then
+		insmod /lib/lisbon-typec/tcpci_mt6360.ko 2>>$LOG || log "step=charger tcpci_mt6360 does not load, charging with 5 V"
 	fi
-	log "step=charger charger driver ${C##*/} after $((i / 2)),$((i % 2 * 5))s, battery=$(chg_bat_psy) touch=$(grep -l ILITEK /sys/class/input/input*/name 2>/dev/null | wc -l)"
+	chg_limit
 	charge_watch & CWPID=$!
-	rm -f /tmp/charger-continue /tmp/charger-touch
-	( r=$(lisbon-hold -k 2 -f 3) && echo "$r" > /tmp/charger-continue ) & HOLDPID=$!
-	# every short touch (or the power key) -> bright; second reader on the same evdev devices (no grab)
-	( while true; do lisbon-hold -k 0.05 -f 0.05 >/dev/null && touch /tmp/charger-touch; sleep 1; done ) & TOUCHLOOP=$!
-	chg_bl_init
+	rm -f /tmp/charger-continue
+	if [ -n "$CT" ]; then ( sleep $CT; echo time > /tmp/charger-continue ) & CTPID=$!; fi
 	chg_cpus_off
 	chg_idle 0
-	off=0; pc=0; n=0; why=""; el=0; bright_until=$BL_SECS
-	while true; do
-		[ -f /tmp/charger-continue ] && { why=$(cat /tmp/charger-continue); break; }
-		if [ -n "$CT" ] && [ $el -ge "$CT" ]; then why=test-zeitlimit; break; fi
-		if [ -f /tmp/charger-touch ]; then
-			rm -f /tmp/charger-touch
-			bright_until=$((el + BL_SECS)); chg_bl_set $BL_TOUCH
-		elif [ $el -ge $bright_until ]; then
-			chg_bl_set $BL_DIM
+	# The screen decides when the charger mode ends (power key held for 2 s, charger gone, lisbon-weiter)
+	mkfifo /tmp/charger-log
+	( while read -r l; do log "step=charger $l"; done < /tmp/charger-log ) &
+	why=$(tuxling-screen charge -l "$(chg_lang)" -w /tmp/charger-continue 2> /tmp/charger-log) || why=screen-error
+	rm -f /tmp/charger-log
+	kill $CWPID $CTPID 2>/dev/null
+	C=""; for p in /sys/class/power_supply/mt6360-chg*; do [ -e "$p" ] && C=$p; done
+	if [ "$why" = unplugged ] && [ "$UNPLUG" = poweroff ]; then
+		if [ -n "$C" ]; then
+			charger_poweroff
+			why=poweroff-failed
+		else
+			why=no-charger-driver   # a missing driver looks like a missing charger
 		fi
-		aicr_auto
-		L=$(lisbon-power -l 2>/dev/null)
-		if [ "$(cat $C/online 2>/dev/null)" = 0 ]; then off=$((off + 2)); else off=0; fi
-		if [ $off -ge 10 ]; then
-			log "step=charger charger unplugged for 10 s -> $UNPLUG"
-			case $UNPLUG in
-				boot) why=ladegeraet-ab; break ;;
-				poweroff) charger_poweroff; why=poweroff-gescheitert; break ;;
-				stay) off=0 ;;
-			esac
-		fi
-		# PC on USB (the host configured the gadget): into the full system after 120 s
-		if grep -q configured /sys/class/udc/*/state 2>/dev/null; then pc=$((pc + 2)); else pc=0; fi
-		if [ -z "$CT" ] && [ $pc -ge 120 ] && [ "$(val lisbon.charger_pc)" != stay ]; then why=pc-usb; break; fi
-		HINT="charger unplugged: $UNPLUG"
-		[ -z "$CT" ] && [ $pc -gt 0 ] && HINT="PC detected: continuing into the system in $((120 - pc)) s"
-		[ -n "$CT" ] && HINT="TEST: continuing into the system in $((CT - el)) s"
-		[ $((n % 5)) = 0 ] && charger_screen "$L" "$HINT" "light ${BLCUR:--}  CPUs $(cat /sys/devices/system/cpu/online)"
-		if [ $((n % 15)) = 0 ]; then
-			log "step=charger $L"
-			log "step=charger current $(lisbon-strom -n 3 -i 0 -q 2>&1) cpus=$(cat /sys/devices/system/cpu/online) light=${BLCUR:--}"
-		fi
-		sleep 2; n=$((n + 1)); el=$((el + 2))
-	done
-	kill $HOLDPID $CWPID $TOUCHLOOP 2>/dev/null
-	killall lisbon-hold 2>/dev/null
+	fi
 	chg_idle 1
-	if [ -n "$BL" ] && [ -n "$BL0" ] && [ "$BL0" -ge 1 ] 2>/dev/null; then chg_bl_set $BL0; fi
 	EXIT=$(val lisbon.chg_exit)
 	case "$EXIT" in keep|reboot) ;; *) chg_cpus_on || EXIT=reboot ;; esac
 	if [ -n "$CPUOFF" ] && [ "$EXIT" = reboot ]; then
@@ -968,11 +885,8 @@ charger_mode() {
 	return 0
 }
 
-# Switching off in charger mode (only with lisbon.charger_unplug=poweroff or /etc/lisbon/charger-unplug):
-# NOT tried on the device. poweroff goes through PSCI SYSTEM_OFF; whether the MTK firmware carries it out
-# is not shown. If it fails in the kernel (after the devices are shut down, watchdog stopped), the
-# phone can stay stuck until it is restarted by hand (10 s power key). Therefore the default is
-# "boot". If poweroff returns at once (e.g. refused), the initramfs goes on starting normally.
+# Switching off when the charger is unplugged (PSCI SYSTEM_OFF, as with a shutdown of the system). If poweroff returns,
+# the initramfs goes on starting normally.
 charger_poweroff() {
 	log "step=charger poweroff"
 	tty "charger unplugged: powering off ..."

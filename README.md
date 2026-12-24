@@ -80,5 +80,6 @@ Other licenses, named in the files themselves:
 - `devices/enchilada/files/usr/share/tuxling/ucm2/OnePlus/`: derived from alsa-ucm-conf, BSD-3-Clause ([LICENSES/BSD-3-Clause.txt](LICENSES/BSD-3-Clause.txt))
 - `devices/lisbon/files/usr/share/libcamera/configuration.yaml`: CC0-1.0
 - wallpapers and splash pictures below `common/aussehen/files/`: CC-BY-SA-4.0
+- `devices/lisbon/initramfs/src/screen-*.ttf`: subsets of Noto Sans, OFL-1.1; `stb_truetype.h` there: public domain
 
 Parts of this project were written with the help of AI tools.
