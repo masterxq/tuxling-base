@@ -4,8 +4,8 @@
  *
  *   tuxling-screen charge [-l de] [-b seconds] [-w file]
  *       Speedometer of the charging power, like the application wattling. The display goes dark after -b seconds
- *       (default 20) or with a short press of the power key; a touch or another short press shows it again. Prints
- *       one word on standard output and ends:
+ *       (default 20) or with a short press of the power key; another short press shows it again. Touches do nothing,
+ *       in a pocket or a hand they come by themselves. Prints one word on standard output and ends:
  *         power      the power key was held for 2 s
  *         unplugged  the charger has gone
  *         continue   the file given with -w exists
@@ -934,7 +934,7 @@ static void input_find(void)
 		if (fd < 0)
 			continue;
 		ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(key)), key);
-		if ((key[KEY_POWER / 64] >> KEY_POWER % 64 & 1) || (key[BTN_TOUCH / 64] >> BTN_TOUCH % 64 & 1))
+		if (key[KEY_POWER / 64] >> KEY_POWER % 64 & 1)
 			in[nin++] = (struct pollfd){ .fd = fd, .events = POLLIN };
 		else
 			close(fd);
@@ -1071,6 +1071,7 @@ static const char *charge(double lit_s, const char *weiter)
 						if (e.value && !down) {
 							down = now();
 							woke = dark;
+							lit_until = down + lit_s;
 						} else if (!e.value) {
 							/* the press that lit the display does not put it out again */
 							if (down && !woke && now() - down < SHORT_S)
@@ -1078,8 +1079,6 @@ static const char *charge(double lit_s, const char *weiter)
 							down = 0;
 						}
 					}
-					if ((e.type == EV_KEY && e.value) || (e.type == EV_ABS && e.code == ABS_MT_TRACKING_ID && e.value >= 0))
-						lit_until = now() + lit_s;
 				}
 			}
 	}
