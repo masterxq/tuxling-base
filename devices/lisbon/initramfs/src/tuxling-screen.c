@@ -4,8 +4,8 @@
  *
  *   tuxling-screen charge [-l de] [-b seconds] [-w file]
  *       Speedometer of the charging power, like the application wattling. The display goes dark after -b seconds
- *       (default 20); a touch or a short press of the power key shows it again. Prints one word on standard output
- *       and ends:
+ *       (default 20) or with a short press of the power key; a touch or another short press shows it again. Prints
+ *       one word on standard output and ends:
  *         power      the power key was held for 2 s
  *         unplugged  the charger has gone
  *         continue   the file given with -w exists
@@ -944,6 +944,7 @@ static void input_find(void)
 /* ---- charge ---------------------------------------------------------------------------------------------------- */
 
 #define HOLD_S 2.0
+#define SHORT_S 0.8
 #define UNPLUG_S 3.0
 #define FIRST_S 20.0	/* until the charger has to be there at first: the port driver starts together with this program */
 #define FRAME_MS 33
@@ -959,7 +960,7 @@ static const char *charge(double lit_s, const char *weiter)
 	struct reading r;
 	double t0 = now(), lit_until = t0 + lit_s, next_look = 0, next_report = 0, down = 0, gone = 0, steady = 0, last = t0;
 	float shown = 0, drawn = -1, amp = 0, phase = 0;
-	int dark = 0, left = -1, frame = 0, seen = 0, fresh = 1;
+	int dark = 0, left = -1, frame = 0, seen = 0, fresh = 1, woke = 0;
 	enum state was = UNPLUGGED;
 
 	light_find();
@@ -1066,8 +1067,17 @@ static const char *charge(double lit_s, const char *weiter)
 					continue;
 				}
 				while (in[i].revents && read(in[i].fd, &e, sizeof(e)) == sizeof(e)) {
-					if (e.type == EV_KEY && e.code == KEY_POWER)
-						down = e.value ? down ? down : now() : 0;
+					if (e.type == EV_KEY && e.code == KEY_POWER) {
+						if (e.value && !down) {
+							down = now();
+							woke = dark;
+						} else if (!e.value) {
+							/* the press that lit the display does not put it out again */
+							if (down && !woke && now() - down < SHORT_S)
+								lit_until = 0;
+							down = 0;
+						}
+					}
 					if ((e.type == EV_KEY && e.value) || (e.type == EV_ABS && e.code == ABS_MT_TRACKING_ID && e.value >= 0))
 						lit_until = now() + lit_s;
 				}

@@ -47,12 +47,13 @@
 #
 # Charger mode (only W/M without lisbon.debug): with a charger plugged into the switched-off phone lk
 #   starts with androidboot.mode=charger. The initramfs then stays and shows tuxling-screen (speedometer of the
-#   charging power; dark after 20 s, a touch or a short press of the power key shows it again). It charges like the
-#   running system: USB Power Delivery (tcpci_mt6360), limits and temperature guard in the kernel, the charging limit
-#   the user has set. CPUs 2-7 are offline, PSCI idle cpu-off is on (lisbon.chg_cpus=all, lisbon.chg_cpuidle=0).
-#   It ends with the power key held for 2 s or "lisbon-weiter" over USB: the phone restarts into the system; when the charger is
-#   unplugged: the phone switches off (lisbon.charger_unplug=boot or the file /etc/lisbon/charger-unplug in the
-#   rootfs: starts instead). Switch off: lisbon.nocharger or /etc/lisbon/no-charger-mode.
+#   charging power; dark after 20 s or a short press of the power key, a touch or another press shows it again). It
+#   charges like the running system: USB Power Delivery (tcpci_mt6360), limits and temperature guard in the kernel,
+#   the charging limit the user has set. CPUs 2-7 are offline, PSCI idle cpu-off is on (lisbon.chg_cpus=all,
+#   lisbon.chg_cpuidle=0). It ends with the power key held for 2 s or "lisbon-weiter" over USB: the phone restarts
+#   into the system; when the charger is unplugged: the phone switches off (lisbon.charger_unplug=boot or the file
+#   /etc/lisbon/charger-unplug in the rootfs: starts instead). Switch off: lisbon.nocharger or
+#   /etc/lisbon/no-charger-mode.
 #   The restart is needed: with this mark lk does not load the modem, and a system started from here has neither
 #   mobile network nor Wi-Fi. "LISBON-CHG-RESTART" goes to pmsg (pstore); if lk starts with the mark again all the same,
 #   the start goes on into the system instead of restarting for ever.
