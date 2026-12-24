@@ -71,7 +71,7 @@
 #
 # Installation: an installer image of its own (devices/lisbon/installer, docs/installer.md).
 #
-# Further switches: lisbon.novib (no vibration), lisbon.nofb (no colour bar),
+# Further switches: lisbon.novib (no vibration), lisbon.nofb (no colour bar), lisbon.nosplash (text console),
 #   lisbon.quiet (kernel messages no longer on tty0; NOTE: then not in the pstore console either),
 #   lisbon.reboot=N (after N s "reboot -f", pstore test, variant R)
 #
