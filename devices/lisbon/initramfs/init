@@ -159,7 +159,9 @@ vib() {  # vib <anzahl> <ms>
 		i=$((i + 1))
 	done
 }
-vib 1 400
+# The charger mode only buzzes shortly with its picture; the sign of life follows when it goes on into the system
+CHGSTART=""
+if [ "$(val androidboot.mode)" = charger ] || [ -n "$(val lisbon.charger_test)" ]; then CHGSTART=1; else vib 1 400; fi
 
 FBS=/sys/class/graphics/fb0
 # fb0band <BGRA as printf octal>: lower third of the display in one colour (simpledrm fbdev)
@@ -312,7 +314,7 @@ fi
 ) &
 SHELL_LOOP=$!
 
-[ "$GADGET_RC" = 0 ] && vib 3 150
+[ "$GADGET_RC" = 0 ] && [ -z "$CHGSTART" ] && vib 3 150
 tty "usb    $(cat /tmp/udc 2>/dev/null)  net ${IF:-none}"
 tty "rtc0   ${RTC}   reboot-mode ${RBM:-none}"
 tty "Shell  USB-ACM (ttyGS0), telnet $IP4"
@@ -864,6 +866,7 @@ charger_mode() {
 	killall -9 tuxling-screen 2>/dev/null   # without a flash of the text console
 	mkfifo /tmp/charger-log
 	( while read -r l; do log "step=charger $l"; done < /tmp/charger-log ) &
+	vib 1 80 &   # short: plugged in and noticed
 	why=$(tuxling-screen charge -l "$(chg_lang)" -w /tmp/charger-continue 2> /tmp/charger-log) || why=screen-error
 	rm -f /tmp/charger-log
 	kill $CWPID $CTPID 2>/dev/null
@@ -923,6 +926,7 @@ case $VARIANT in
 		else
 			if ufs_check; then
 				charger_mode
+				[ -n "$CHGSTART" ] && vib 1 400
 				switch_to_root
 			fi
 			splash_off
