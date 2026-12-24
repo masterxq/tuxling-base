@@ -50,13 +50,15 @@
 #   charging power; dark after 20 s, a touch or a short press of the power key shows it again). It charges like the
 #   running system: USB Power Delivery (tcpci_mt6360), limits and temperature guard in the kernel, the charging limit
 #   the user has set. CPUs 2-7 are offline, PSCI idle cpu-off is on (lisbon.chg_cpus=all, lisbon.chg_cpuidle=0).
-#   It ends with the power key held for 2 s or "lisbon-weiter" over USB: the system starts; when the charger is
+#   It ends with the power key held for 2 s or "lisbon-weiter" over USB: the phone restarts into the system; when the charger is
 #   unplugged: the phone switches off (lisbon.charger_unplug=boot or the file /etc/lisbon/charger-unplug in the
 #   rootfs: starts instead). Switch off: lisbon.nocharger or /etc/lisbon/no-charger-mode.
-#   At the end the CPUs come online again and the start goes on into the system. CPU_ON after CPU_OFF works only with
-#   the SiP call POWER_DOWN_CORE (mtk_cpu_sip.power_down_core=1, default on lisbon); if it is off, or with
-#   lisbon.chg_exit=reboot: clean restart (reboot -f, nothing mounted rw) instead of CPU_ON; lisbon.chg_exit=keep:
-#   go on with the remaining cores.
+#   The restart is needed: with this mark lk does not load the modem, and a system started from here has neither
+#   mobile network nor Wi-Fi. "LISBON-CHG-RESTART" goes to pmsg (pstore); if lk starts with the mark again all the same,
+#   the start goes on into the system instead of restarting for ever.
+#   Without the restart (test switch below, lisbon.chg_exit=keep) the CPUs come online again and the start goes on.
+#   CPU_ON after CPU_OFF works only with the SiP call POWER_DOWN_CORE (mtk_cpu_sip.power_down_core=1, default on
+#   lisbon); if it is off, or with lisbon.chg_exit=reboot, the test ends with a restart as well.
 # Test switch of the charger mode: lisbon.charger_test=<s> forces the charger mode without the mark of lk,
 #   the start goes on after <s> seconds at the latest (30..900, default 180), charger unplugged -> always
 #   go on; lisbon-weiter / the power key held for 2 s end it earlier.
@@ -823,8 +825,26 @@ chg_idle() {   # chg_idle 0|1 (0 = on, 1 = off; value for .../stateN/disable)
 
 chg_bat_psy() { for b in /sys/class/power_supply/*; do [ "$(cat $b/type 2>/dev/null)" = Battery ] && { echo ${b##*/}; return; }; done; echo -; }
 
+# Restart out of the charger mode of lk, see the head. Returns when it is not wanted or does not work.
+chg_restart() {
+	[ "$(val androidboot.mode)" = charger ] && [ "$(val lisbon.chg_exit)" != keep ] || return 0
+	log "step=charger end ($1) -> restart, lk has not loaded the modem"
+	log "LISBON-CHG-RESTART"
+	tty "charge mode ended ($1): restarting ..."
+	umount /mnt/root 2>/dev/null
+	sync
+	reboot -f
+	sleep 10
+	log "step=charger reboot returned"
+	mount -t ext4 -o ro,noload /dev/$ROOTDEV /mnt/root 2>>$LOG
+}
+
 charger_mode() {
 	CT=""
+	if [ "$(val androidboot.mode)" = charger ] && grep -qs LISBON-CHG-RESTART /sys/fs/pstore/pmsg-ramoops-*; then
+		log "step=charger skipped (lk starts with the mark again after the restart), no modem"
+		return 0
+	fi
 	if [ "$(val androidboot.mode)" != charger ]; then
 		CT=$(val lisbon.charger_test) || return 0
 		if grep -qs LISBON-CHG-TEST-NEUSTART /sys/fs/pstore/pmsg-ramoops-*; then
@@ -835,12 +855,12 @@ charger_mode() {
 		[ "$CT" -lt 30 ] && CT=30
 		[ "$CT" -gt 900 ] && CT=900
 	fi
-	if has lisbon.nocharger; then log "step=charger off (lisbon.nocharger)"; return 0; fi
+	if has lisbon.nocharger; then log "step=charger off (lisbon.nocharger)"; chg_restart off; return 0; fi
 	# settings from Mobian (/etc/lisbon in the system = /mobian/etc/lisbon in the rootfs)
 	CE=/mnt/root/mobian/etc/lisbon
 	if [ -n "$CT" ]; then
 		[ -e $CE/no-charger-mode ] && log "step=charger TEST: /etc/lisbon/no-charger-mode is ignored in the test"
-	elif [ -e $CE/no-charger-mode ]; then log "step=charger off (/etc/lisbon/no-charger-mode)"; return 0; fi
+	elif [ -e $CE/no-charger-mode ]; then log "step=charger off (/etc/lisbon/no-charger-mode)"; chg_restart off; return 0; fi
 	UNPLUG=$(val lisbon.charger_unplug) || UNPLUG=$(head -n1 $CE/charger-unplug 2>/dev/null)
 	case "$UNPLUG" in poweroff|boot) ;; *) UNPLUG=poweroff ;; esac
 	if [ -n "$CT" ]; then
@@ -882,6 +902,8 @@ charger_mode() {
 	chg_idle 1
 	EXIT=$(val lisbon.chg_exit)
 	case "$EXIT" in keep|reboot) ;; *) chg_cpus_on || EXIT=reboot ;; esac
+	[ "$why" = unplugged ] || vib 1 80   # noticed: the key can be released
+	chg_restart "$why"
 	if [ -n "$CPUOFF" ] && [ "$EXIT" = reboot ]; then
 		log "step=charger end ($why) -> restart into the normal start (cpus offline:$CPUOFF)"
 		[ -n "$CT" ] && log "LISBON-CHG-TEST-NEUSTART"
