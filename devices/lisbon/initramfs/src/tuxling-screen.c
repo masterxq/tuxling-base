@@ -23,9 +23,11 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <linux/kd.h>
+#include <linux/vt.h>
 #include <math.h>
 #include <poll.h>
 #include <stdint.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1103,6 +1105,80 @@ static int ppm(const char *file)
 	return fclose(f) ? 1 : 0;
 }
 
+/* ---- splash ---------------------------------------------------------------------------------------------------- */
+
+#define TAKEOVER_S 60.0	/* wait at most that long for the display driver, then for the session */
+
+static volatile sig_atomic_t stop;
+
+static void on_term(int sig)
+{
+	(void)sig;
+	stop = 1;
+}
+
+/* first line of /proc/fb: changes when the display driver replaces the framebuffer of the bootloader */
+static void fb_name(int proc, char *s, size_t n)
+{
+	int fd = openat(proc, "fb", O_RDONLY | O_CLOEXEC);
+	ssize_t len = fd < 0 ? 0 : read(fd, s, n - 1);
+
+	s[len > 0 ? len : 0] = 0;
+	s[strcspn(s, "\n")] = 0;
+	if (fd >= 0)
+		close(fd);
+}
+
+/*
+ * The picture stands in the framebuffer of the bootloader and is gone when the display driver takes over. A process in
+ * the background draws it again then. It outlives switch_root: /proc and /dev move, so they are used through open
+ * directories. It ends when a session has taken the terminal; without one, or on SIGTERM, the text console is back.
+ */
+static int splash_stay(void)
+{
+	int proc = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC), dev = open("/dev", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	struct sigaction sa = { .sa_handler = on_term };
+	char first[64], name[64];
+	int again = 0, null;
+	pid_t pid;
+
+	fb_name(proc, first, sizeof(first));
+	pid = fork();
+	if (pid)
+		return pid < 0;
+	setsid();
+	sigaction(SIGTERM, &sa, NULL);
+	null = open("/dev/null", O_RDWR | O_CLOEXEC);
+	for (int i = 0; null >= 0 && i < 3; i++)
+		dup2(null, i);
+	close(fb);	/* the old framebuffer can go */
+	fb = -1;
+
+	for (double end = now() + TAKEOVER_S; !stop && now() < end; usleep(again == 1 ? 200000 : 50000)) {
+		struct vt_mode vt;
+
+		if (again < 2) {
+			fb_name(proc, name, sizeof(name));
+			if (!name[0] || !strcmp(name, first))
+				continue;
+			fb = openat(dev, "fb0", O_RDWR | O_CLOEXEC);
+			if (fb < 0)
+				continue;
+			if (!ioctl(fb, FBIOGET_FSCREENINFO, &fix) && fix.line_length >= (unsigned)W * 4)
+				show(-OY / S, DESIGN_H + OY / S + 1);
+			close(fb);
+			fb = -1;
+			if (!again++)	/* once more, in case the console was just being set up */
+				end = now() + TAKEOVER_S;
+		}
+		if (tty >= 0 && !ioctl(tty, VT_GETMODE, &vt) && vt.mode == VT_PROCESS)
+			return 0;
+	}
+	if (tty >= 0)
+		ioctl(tty, KDSETMODE, KD_TEXT);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	const char *cmd = argc > 1 ? argv[1] : "", *out = NULL, *weiter = NULL, *why;
@@ -1140,7 +1216,7 @@ int main(int argc, char **argv)
 		penguin_draw(1, 0, 1);
 		text(pic, &semibold, 30, 0.5f, DESIGN_W / 2, 530, 0.5f, ICE, "tuxling");
 		show(-OY / S, DESIGN_H + OY / S + 1);
-		return out ? ppm(out) : 0;	/* the console stays in graphics mode, the picture stands */
+		return out ? ppm(out) : splash_stay();
 	}
 
 	still_labels();
@@ -1168,8 +1244,6 @@ int main(int argc, char **argv)
 	}
 	why = charge(lit, weiter);
 	light_set(40);
-	if (tty >= 0)
-		ioctl(tty, KDSETMODE, KD_TEXT);
-	puts(why);
+	puts(why);	/* the console stays in graphics mode, the splash follows */
 	return 0;
 }

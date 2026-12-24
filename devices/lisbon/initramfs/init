@@ -198,6 +198,16 @@ if [ "$(val lisbon.fbband)" = 1 ] && ! has lisbon.nofb; then
 else
 	log "step=fb band off (switch on with lisbon.fbband=1)"
 fi
+# Start picture. It stays until the session of the system draws (tuxling-screen redraws it when the display driver
+# takes over). lisbon.nosplash and the debug images keep the text console.
+splash_on() {
+	[ $DEBUG = 1 ] && return 0
+	has lisbon.nosplash || has lisbon.nofb || [ -n "$FBPID" ] && return 0
+	tuxling-screen splash 2>>$LOG || log "step=splash no picture"
+}
+splash_off() { killall tuxling-screen 2>/dev/null; }   # the text console is back
+SPLASHPID=""
+case $VARIANT in W|M) splash_on & SPLASHPID=$! ;; esac
 
 # ------------------------------------------------------------------------------------------------
 # Diagnosis (read-only)
@@ -692,7 +702,7 @@ switch_to_mobian() {
 	mkdir -p ${ATT%/*} $M/var/log
 	echo $((n + 1)) > $ATT
 	log "step=root mobian start attempt $((n + 1)) of at most 3"
-	for p in $TOUCHPID $CHGPID $FBPID; do wait $p 2>/dev/null; done
+	for p in $TOUCHPID $CHGPID $FBPID $SPLASHPID; do wait $p 2>/dev/null; done
 	mkdir -p /mnt/mobian
 	mount -o bind $M /mnt/mobian || { log "step=root ERROR bind mount /mobian"; return 1; }
 	log "step=root switching to Mobian ($ROOTDEV:/mobian rw, place=$ORT, other block devices ro)"
@@ -850,6 +860,8 @@ charger_mode() {
 	chg_cpus_off
 	chg_idle 0
 	# The screen decides when the charger mode ends (power key held for 2 s, charger gone, lisbon-weiter)
+	[ -n "$SPLASHPID" ] && wait $SPLASHPID 2>/dev/null
+	killall -9 tuxling-screen 2>/dev/null   # without a flash of the text console
 	mkfifo /tmp/charger-log
 	( while read -r l; do log "step=charger $l"; done < /tmp/charger-log ) &
 	why=$(tuxling-screen charge -l "$(chg_lang)" -w /tmp/charger-continue 2> /tmp/charger-log) || why=screen-error
@@ -880,8 +892,8 @@ charger_mode() {
 		mount -t ext4 -o ro,noload /dev/$ROOTDEV /mnt/root 2>>$LOG
 	fi
 	log "step=charger end ($why) -> normal start"
-	printf '\033[2J\033[H\033[?25h' > /dev/tty0 2>/dev/null
 	tty "charge mode ended ($why), starting the system ..."
+	splash_on
 	return 0
 }
 
@@ -913,6 +925,7 @@ case $VARIANT in
 				charger_mode
 				switch_to_root
 			fi
+			splash_off
 			log "step=root fallback: staying in the initramfs (shell on ttyGS0)"
 			tty "fallback: initramfs shell (USB ACM ttyGS0, telnet $IP4)"
 			if ! kill -0 $SHELL_LOOP 2>/dev/null; then   # the services were stopped before switch_root already
