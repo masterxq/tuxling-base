@@ -1,10 +1,11 @@
 # tuxling: shipped as /usr/share/tuxling/etc/apt/sources.list.d/tuxling.sources, /etc holds a link to it; every update replaces it.
 # Own settings belong in a separate file in /etc/apt/sources.list.d/. To replace this file, remove the link and put a
 # copy in its place; the copy then misses later changes.
-# tuxling: our versions of Debian packages (pocket-debs on GitHub), published by the CI.
+# tuxling: our versions of Debian packages (pocket-debs on GitHub), published by the CI;
+# non-free holds apps outside that set, such as Bareco Music Player.
 # The registry of Codeberg signs the index with the key in Signed-By.
 Types: deb
 URIs: https://codeberg.org/api/packages/tuxling/debian
 Suites: testing
-Components: main
+Components: main non-free
 Signed-By: /usr/share/keyrings/tuxling-registry.asc
