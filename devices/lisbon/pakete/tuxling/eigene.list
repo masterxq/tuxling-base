@@ -20,3 +20,6 @@ lisbon-mm-plugin-mtk-eccci
 # Kernel (package source tuxling): meta package of the newest kernel; its installation writes the
 # boot image to boot_<s> with tuxling-kernel-select
 linux-image-tuxling-lisbon
+# charging screen with the power as a speedometer (project wattling, own repository): appears for a few seconds after
+# plugging in, also above the lock screen; not tested on other devices
+wattling
