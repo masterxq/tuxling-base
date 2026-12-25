@@ -19,7 +19,16 @@
 --    the call the default sink configured before comes back (a car
 --    connection, the loudspeaker), unless another one was chosen meanwhile,
 --  - goes back to the best other "Voice Call" profile when the Bluetooth device
---    goes away during the call.
+--    goes away during the call,
+--  - offers the outputs of the call to the call UI and follows its choice. In
+--    the metadata object "default", subject 0:
+--      call.audio.routes        JSON array of { id, name }
+--      call.audio.route         id of the output in use
+--      call.audio.route.wanted  id the user asked for (written by the UI)
+--    The ids are earpiece or headset (wired), speaker and bt. With earpiece or
+--    headset wanted the call stays off Bluetooth until bt is wanted, another
+--    Bluetooth device connects or the call ends. The speaker is switched by
+--    callaudiod, here it is only shown.
 -- Several Bluetooth devices: the one that is the default sink, else the one
 -- connected last. While a call runs on a Bluetooth device, the automatic
 -- profile switch of WirePlumber (autoswitch-bluetooth-profile.lua) must not
@@ -40,6 +49,8 @@ bt_seq = 0
 call_bt = nil		-- bound-id of the Bluetooth device the call runs on
 saved_default = nil	-- { ours = sink name set for the call, previous = raw value before or nil }
 pending = nil
+wanted = nil		-- output the user asked for in this call
+published = {}		-- metadata key -> value set by this script
 
 devices_om = ObjectManager { Interest { type = "device" } }
 nodes_om = ObjectManager { Interest { type = "node" } }
@@ -200,6 +211,56 @@ function setCallDefault (name)
   metadata:set (0, DEFAULT_SINK, "Spa:String:JSON", Json.Object { ["name"] = name }:get_data ())
 end
 
+ROUTES = "call.audio.routes"
+ROUTE = "call.audio.route"
+WANTED = "call.audio.route.wanted"
+
+function publish (key, type, value)
+  local metadata = metadata_om:lookup ()
+  if metadata and published [key] ~= value then
+    published [key] = value
+    metadata:set (0, key, value and type, value)
+  end
+end
+
+function forgetWanted ()
+  wanted = nil
+  local metadata = metadata_om:lookup ()
+  if metadata and metadata:find (0, WANTED) then
+    metadata:set (0, WANTED, nil, nil)
+  end
+end
+
+-- the outputs of the call and the one in use, once the card is in a profile for calls
+function publishRoutes (card, cur, bt)
+  if not in_call then
+    publish (ROUTES, nil, nil)
+    publish (ROUTE, nil, nil)
+    return
+  end
+  if not cur.name:find ("^Voice Call") then
+    return
+  end
+  local routes = {}
+  local wired = fallbackProfile (card)
+  local wired_id = wired and wired.name:find ("Head") and "headset" or "earpiece"
+  if wired then
+    table.insert (routes, Json.Object { id = wired_id, name = "" })
+  end
+  for _, p in ipairs (enumProfiles (card)) do
+    if p.name:find ("^Voice Call") and p.name:find ("Speaker") and p.available ~= "no" then
+      table.insert (routes, Json.Object { id = "speaker", name = "" })
+      break
+    end
+  end
+  if bt then
+    table.insert (routes, Json.Object { id = "bt", name = bt.properties ["device.description"] or "" })
+  end
+  publish (ROUTES, "Spa:String:JSON", Json.Array (routes):get_data ())
+  publish (ROUTE, "Spa:String", cur.name == VERB and "bt" or
+      cur.name:find ("Speaker") and "speaker" or wired_id)
+end
+
 -- the default sink of before the call, if ours is still set
 function restoreDefault ()
   local saved = saved_default
@@ -319,6 +380,10 @@ function evaluate ()
     return
   end
   local bt, hp = btDevice ()
+  publishRoutes (card, cur, bt)
+  if wanted == "earpiece" or wanted == "headset" then
+    bt = nil
+  end
 
   if cur.name ~= VERB then
     stopLinks ()
@@ -400,6 +465,7 @@ devices_om:connect ("object-added", function (_, dev)
   if dev.properties ["device.api"] == "bluez5" then
     bt_seq = bt_seq + 1
     bt_order [dev ["bound-id"]] = bt_seq
+    forgetWanted ()	-- a device connected during the call takes it
   end
   dev:connect ("params-changed", function (_, id)
     if id == "Profile" or id == "EnumProfile" then
@@ -413,6 +479,24 @@ devices_om:connect ("object-removed", function (_, dev)
   bt_restore [dev ["bound-id"]] = nil
   schedule ()
 end)
+metadata_om:connect ("object-added", function (_, metadata)
+  -- what an earlier run of this script left
+  published = {}
+  if not in_call then
+    for _, key in ipairs { ROUTES, ROUTE, WANTED } do
+      if metadata:find (0, key) then
+        metadata:set (0, key, nil, nil)
+      end
+    end
+  end
+  metadata:connect ("changed", function (_, subject, key, _, value)
+    if subject == 0 and key == WANTED and value ~= wanted then
+      wanted = value
+      schedule ()
+    end
+  end)
+  schedule ()
+end)
 nodes_om:connect ("object-added", function () schedule () end)
 nodes_om:connect ("object-removed", function () schedule () end)
 ports_om:connect ("object-added", function () schedule () end)
@@ -421,10 +505,12 @@ mm = Plugin.find ("modem-manager")
 in_call = activeCalls (mm)
 mm:connect ("voice-call-start", function ()
   in_call = true
+  forgetWanted ()	-- each call starts with the default output
   schedule ()
 end)
 mm:connect ("voice-call-stop", function ()
   in_call = false
+  forgetWanted ()
   schedule ()
 end)
 
