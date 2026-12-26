@@ -1,0 +1,7 @@
+# Properties of the Wi-Fi hardware for the user interface (plasma-nm).
+[Hotspot]
+# Access point interface next to wlan0 (80-enchilada-ap0.rules). plasma-nm puts it under NetworkManager only for the
+# time of the hotspot (91-lisbon-ap0.conf).
+Interface=ap0
+# The access point is run by the host: the phone stays awake while the hotspot runs. The display may turn off.
+KeepAwake=true

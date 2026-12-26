@@ -1,0 +1,8 @@
+# Properties of the Wi-Fi hardware for the user interface (plasma-nm).
+[Hotspot]
+# Soft AP role of gen4m next to wlan0. plasma-nm puts it under NetworkManager only for the time of the hotspot
+# (91-lisbon-ap0.conf).
+Interface=ap0
+# In system sleep the firmware drops the broadcasts of the clients (DHCP, ARP): the phone stays awake while the
+# hotspot runs. The display may turn off.
+KeepAwake=true
