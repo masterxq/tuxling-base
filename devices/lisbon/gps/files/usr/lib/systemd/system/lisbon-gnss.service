@@ -1,7 +1,7 @@
 [Unit]
 Description=lisbon: GNSS receiver (positioning engine, NMEA to the clients of lisbon-gnss.socket)
 Requires=lisbon-gnss.socket
-Wants=lisbon-gnss-kalibrierung.service lisbon-gnss-konfiguration.service
+Wants=lisbon-gnss-kalibrierung.service lisbon-gnss-konfiguration.service lisbon-gnss-qepo.service
 After=lisbon-gnss.socket lisbon-gnss-kalibrierung.service lisbon-gnss-konfiguration.service
 ConditionPathExists=/run/lisbon-stock/gnss/vendor/lib64/libmnl.so
 
@@ -9,7 +9,7 @@ ConditionPathExists=/run/lisbon-stock/gnss/vendor/lib64/libmnl.so
 Type=exec
 # -S: NMEA to the clients of the socket, receiver on only while clients are connected (10 s linger);
 # if rfkill blocks the receiver, the host waits for it to become free again.
-ExecStart=/lisbon/lisbon-mnl-host -S -l 10 -s 60 -c /data/vendor/gps/ml4a.cal -E
+ExecStart=/lisbon/lisbon-mnl-host -S -l 10 -s 60 -c /data/vendor/gps/ml4a.cal -E -H
 User=lisbon-gnss
 Group=lisbon-gnss
 StateDirectory=lisbon-gnss

@@ -1,16 +1,26 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+from functools import reduce
 import hashlib
+from operator import xor
 import os
 from pathlib import Path
 import re
+import struct
+import sys
 import tempfile
 import time
 from urllib.request import HTTPRedirectHandler, build_opener
 
 
 SOURCE = "https://epodownload.mediatek.com"
+QEPO_SOURCE = "https://sgepodownload.mediatek.com"
+# Orbits predicted for 6 hours, published every hour. GPS+GLONASS is replaced last: the receiver takes all
+# files again when that one changes.
+QEPO_FILES = (("QGA.DAT", range(2, 41)), ("QBD2.DAT", range(2, 65)), ("QG_R.DAT", (56,)))
+QEPO_RECORD = 72
+QEPO_HOURS = 6
 BLOCK_SIZE = 32 * 72
 MAX_SIZE = 30 * 4 * BLOCK_SIZE
 BLOCK_HOURS = 6
@@ -24,8 +34,8 @@ class DirectDownload(HTTPRedirectHandler):
         return None
 
 
-def download(name, limit):
-    with build_opener(DirectDownload()).open(f"{SOURCE}/{name}", timeout=20) as response:
+def download(name, limit, source=SOURCE):
+    with build_opener(DirectDownload()).open(f"{source}/{name}", timeout=20) as response:
         data = response.read(limit + 1)
     if len(data) > limit:
         raise ValueError(f"{name} exceeds the expected size")
@@ -62,6 +72,55 @@ def coverage_end(data, now):
     return end
 
 
+def replace(dest, data):
+    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as staging:
+        try:
+            staging.write(data)
+            staging.flush()
+            os.fchmod(staging.fileno(), 0o644)
+            os.fsync(staging.fileno())
+            os.replace(staging.name, dest)
+        finally:
+            Path(staging.name).unlink(missing_ok=True)
+
+
+def qepo_valid(data, counts, now):
+    """All records intact (last word = xor of the others) and the first orbit covers the current hour."""
+    if len(data) % QEPO_RECORD or len(data) // QEPO_RECORD not in counts:
+        return False
+    for offset in range(0, len(data), QEPO_RECORD):
+        words = struct.unpack_from("<18I", data, offset)
+        if reduce(xor, words):
+            return False
+    # BeiDou and Galileo start with a header record (last byte of its first word 0xff, 0xfe)
+    first = QEPO_RECORD if data[3] >= 0xfe else 0
+    start = int.from_bytes(data[first:first + 3], "little")
+    return start <= now + 1 and now < start + QEPO_HOURS
+
+
+def update_qepo(cache):
+    now = gps_hour()
+    try:
+        with (cache / QEPO_FILES[-1][0]).open("rb") as current:
+            if int.from_bytes(current.read(3), "little") >= now:
+                print("QEPO cache is current")
+                return
+    except FileNotFoundError:
+        pass
+    failed = []
+    for name, counts in QEPO_FILES:
+        try:
+            data = download(name, max(counts) * QEPO_RECORD, QEPO_SOURCE)
+            if not qepo_valid(data, counts, now):
+                raise ValueError("damaged or out of date")
+            replace(cache / name, data)
+        except (OSError, ValueError) as error:
+            failed.append(f"{name}: {error}")
+    if failed:
+        raise ValueError("QEPO " + ", ".join(failed))
+    print("Updated QEPO cache")
+
+
 def update(cache):
     dest = cache / "EPO.DAT"
     try:
@@ -87,20 +146,12 @@ def update(cache):
     if not new_end or new_end < old_end:
         raise ValueError("EPO download has invalid or older coverage")
 
-    with tempfile.NamedTemporaryFile(dir=cache, delete=False) as staging:
-        try:
-            staging.write(data)
-            staging.flush()
-            os.fchmod(staging.fileno(), 0o644)
-            os.fsync(staging.fileno())
-            os.replace(staging.name, dest)
-        finally:
-            Path(staging.name).unlink(missing_ok=True)
+    replace(dest, data)
     print(f"Updated EPO cache ({len(data)} bytes)")
 
 
 if __name__ == "__main__":
     try:
-        update(Path(os.environ["CACHE_DIRECTORY"]))
+        (update_qepo if "--qepo" in sys.argv[1:] else update)(Path(os.environ["CACHE_DIRECTORY"]))
     except (OSError, ValueError) as error:
-        raise SystemExit(f"EPO update failed: {error}")
+        raise SystemExit(f"Update failed: {error}")
