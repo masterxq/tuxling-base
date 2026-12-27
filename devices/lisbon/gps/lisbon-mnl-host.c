@@ -332,12 +332,61 @@ static void nmea_stats(const char *s, int len)
 	}
 }
 
+/*
+ * The engine reports its error estimate in a sentence of its own ("$GNACCURACY,<horizontal m>,..."). Builds
+ * the standard GST sentence from it for an epoch with a fix; the horizontal error is split evenly between
+ * latitude and longitude. Returns the length, 0 = nothing to report.
+ */
+static int make_gst(const char *buf, int len, char *out, int max)
+{
+	char v[16], time[16] = "", *p;
+	long mm = 0, scale = 1000;
+	int i, start = 0, fix = 0, n;
+	u8 sum = 0;
+
+	for (i = 0; i <= len; i++) {
+		if (i < len && buf[i] != '\n')
+			continue;
+		if (i - start > 7 && buf[start] == '$') {
+			const char *s = buf + start + 1;
+			int l = i - start - 1;
+
+			if (!strncmp(s + 2, "GGA,", 4)) {
+				nmea_field(s, l, 1, time, sizeof(time));
+				fix = nmea_field(s, l, 6, v, sizeof(v)) > 0 && v[0] != '0';
+			} else if (!strncmp(s + 2, "ACCURACY,", 9) && nmea_field(s, l, 1, v, sizeof(v)) > 0) {
+				mm = strtol(v, &p, 10) * 1000;
+				if (*p == '.')
+					for (p++; *p >= '0' && *p <= '9' && scale > 1; p++) {
+						scale /= 10;
+						mm += (*p - '0') * scale;
+					}
+			}
+		}
+		start = i + 1;
+	}
+	if (!fix || !time[0] || mm <= 0 || mm > 100000000)
+		return 0;
+	mm = mm * 7071 / 10000;		/* 1 / sqrt(2) */
+	n = snprintf(out, max, "$GNGST,%s,,,,,%ld.%03ld,%ld.%03ld,", time, mm / 1000, mm % 1000, mm / 1000, mm % 1000);
+	if (n <= 0 || n > max - 6)
+		return 0;
+	for (i = 1; i < n; i++)
+		sum ^= (u8)out[i];
+	return n + snprintf(out + n, max - n, "*%02X\r\n", sum);
+}
+
 static void nmea_out(const char *buf, int len)
 {
-	int i, start = 0;
+	int i, start = 0, gst_len;
+	char gst[96];
 
 	if (len <= 0)
 		return;
+	/* ahead of the epoch, so that a reader knows the error when the position arrives */
+	gst_len = make_gst(buf, len, gst, sizeof(gst));
+	if (gst_len > 0 && pipe_wr >= 0)
+		write(pipe_wr, gst, gst_len);
 	nmea_bytes += len;
 	/* socket mode: the main loop hands the data to the clients; dropped when the pipe is full */
 	if (pipe_wr >= 0)
