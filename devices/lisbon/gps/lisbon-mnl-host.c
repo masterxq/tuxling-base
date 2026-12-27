@@ -161,6 +161,7 @@ int mtk_gps_inject_nlp_location(const void *location);
  */
 #define ASSIST_DELAY		3	/* s after the engine start */
 #define HINT_REPEAT		15	/* s between two hints of the position before the first fix */
+#define HINT_WAIT		8	/* s after the start that an old own position waits for that of the network */
 #define HINT_UNTIL		60	/* s after the start or a new hint; it may be wrong, then leave the search alone */
 #define ASSIST_REFRESH		120	/* s after the start in which a newly downloaded file is still taken */
 
@@ -788,7 +789,6 @@ struct hint {
 
 /* position from the network (cell, WLAN), sent by a client of the socket */
 static struct hint net_hint;
-static long hint_since;		/* seconds since the engine start at which the hints began */
 static int hint_new;
 
 /* "<lat> <lon> <s>" in 1e-6 degrees and CLOCK_REALTIME */
@@ -824,15 +824,16 @@ static void client_line(const char *line)
 		h.base = HINT_NETWORK;
 	if (h.time < net_hint.time)
 		return;
-	hint_new = !net_hint.time;
+	hint_new |= !net_hint.time;
 	net_hint = h;
 }
 
 /*
  * The last own position or that of the network, whichever is less uncertain, and the system time as a hint,
- * as from a network location provider.
+ * as from a network location provider. A wrong hint costs the engine more time than a late one: an old own
+ * position is held back while that of the network may still come. Returns 1 if there was a hint.
  */
-static void hint_position(int report)
+static int hint_position(long age, int report)
 {
 	struct {
 		double lat, lon;	/* degrees */
@@ -848,7 +849,7 @@ static void hint_position(int report)
 	void *f;
 
 	if (clock_gettime(CLOCK_REALTIME, &now) || clock_gettime(CLOCK_MONOTONIC, &mono))
-		return;
+		return 0;
 	f = fopen(LAST_FIX_PATH, "r");
 	if (f) {
 		p = fgets(line, sizeof(line), f);
@@ -861,8 +862,8 @@ static void hint_position(int report)
 		h = net_hint;
 		network = 1;
 	}
-	if (!h.time)
-		return;
+	if (!h.time || (!network && age < HINT_WAIT && hint_uncertainty(&h, now.s) > HINT_NETWORK))
+		return 0;
 	memset(&loc, 0, sizeof(loc));
 	loc.lat = (double)h.lat / 1e6;
 	loc.lon = (double)h.lon / 1e6;
@@ -874,19 +875,21 @@ static void hint_position(int report)
 	if (report)
 		dprintf(2, "lisbon-mnl-host: %s position handed over as a hint, uncertainty %ld km\n",
 			network ? "network" : "last", hint_uncertainty(&h, now.s) / 1000);
+	return 1;
 }
 
 /* assistance for the running engine; called about once a second with the seconds since its start */
 static void assist(long age)
 {
 	static long done;	/* age of the last call that did something, 0 = nothing yet */
+	static long hint_first, hint_last;	/* age of the first and the last hint, 0 = none yet */
 	static u32 qepo;
 	u32 start;
 
 	if (age < done) {
 		done = 0;
 		qepo = 0;
-		hint_since = 0;
+		hint_first = hint_last = 0;
 	}
 	if (age < ASSIST_DELAY || age == done)
 		return;
@@ -904,11 +907,14 @@ static void assist(long age)
 			qepo = start;
 		}
 	}
-	if (hint_new && done)
-		hint_since = age;
-	if (hint_enabled && first_fix < 0 && age - hint_since < HINT_UNTIL &&
-	    (!done || hint_new || age / HINT_REPEAT != done / HINT_REPEAT))
-		hint_position(!done || hint_new);
+	if (hint_new)
+		hint_first = 0;
+	if (hint_enabled && first_fix < 0 && (!hint_first || (age - hint_first < HINT_UNTIL &&
+	    age - hint_last >= HINT_REPEAT)) && hint_position(age, !hint_first)) {
+		if (!hint_first)
+			hint_first = age;
+		hint_last = age;
+	}
 	hint_new = 0;
 	done = age;
 }
