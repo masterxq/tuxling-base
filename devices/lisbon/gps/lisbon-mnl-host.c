@@ -72,6 +72,7 @@ unsigned long strtoul(const char *s, char **end, int base);
 void (*signal(int sig, void (*h)(int)))(int);
 unsigned int sleep(unsigned int s);
 int clock_gettime(int clk, void *ts);
+int rename(const char *from, const char *to);
 void *fopen(const char *path, const char *mode);
 char *fgets(char *buf, int size, void *stream);
 int fclose(void *stream);
@@ -96,9 +97,13 @@ int mtk_gps_mnl_run(const void *init_cfg, const void *driver_cfg);
 int mtk_gps_mnl_stop(void);
 int mtk_gps_set_param(int key, const void *value);
 int mtk_gps_delete_nv_data(u32 bitmap);
+int mtk_gps_inject_nlp_location(const void *location);
 
 #define O_RDWR		2
 #define O_RDONLY	0
+#define O_WRONLY	01
+#define O_CREAT		0100
+#define O_TRUNC		01000
 #define SIGINT		2
 #define SIGTERM		15
 #define SIGPIPE		13
@@ -140,6 +145,28 @@ int mtk_gps_delete_nv_data(u32 bitmap);
 #define EPO_GPS_RECORDS		32
 #define EPO_MAX_RECORDS		56
 #define EPO_RECORD_SIZE		76
+#define EPO_RECORD_WORDS	18	/* words of a record in the file; the last one is the xor of the others */
+
+/* orbits predicted for the next hours, all systems; valid for 6 hours from the hour in the first word */
+#define QEPO_PATH		"/lisbon/epo/QG_R.DAT"		/* GPS, GLONASS */
+#define QEPO_BD_PATH		"/lisbon/epo/QBD2.DAT"		/* BeiDou */
+#define QEPO_GA_PATH		"/lisbon/epo/QGA.DAT"		/* Galileo */
+
+/*
+ * Assistance handed over right after mtk_gps_mnl_run() is lost: the engine is not ready yet and then
+ * searches the sky without a prediction.
+ */
+#define ASSIST_DELAY		3	/* s after the engine start */
+#define HINT_REPEAT		15	/* s between two hints of the position before the first fix */
+#define HINT_UNTIL		60	/* s after the start; the hint may be wrong, then leave the search alone */
+#define ASSIST_REFRESH		120	/* s after the start in which a newly downloaded file is still taken */
+
+#define LAST_FIX_PATH		"/data/vendor/gps/last-fix"
+#define LAST_FIX_EVERY		60	/* s */
+#define LAST_FIX_MIN_SATS	4
+#define HINT_BASE		2000	/* m, uncertainty of a fresh hint */
+#define HINT_SPEED		30	/* m/s, assumed movement since the last fix */
+#define HINT_MAX		200000	/* m */
 
 #define INIT_CFG_SIZE		0x74
 #define DRIVER_CFG_SIZE		0x434
@@ -165,7 +192,7 @@ __asm__(".text\n"
 /* ------------------------------------------------------------------ state */
 
 static volatile int stop_req, restart_req;
-static int verbose, status_every, epo_enabled, udp_fd = -1, nmea_fd = -1;
+static int verbose, status_every, epo_enabled, hint_enabled, udp_fd = -1, nmea_fd = -1;
 static int pipe_wr = -1;	/* socket mode: NMEA from the engine thread to the main loop */
 static const char *nmea_path;
 static struct {
@@ -227,7 +254,45 @@ static int nmea_field(const char *s, int len, int i, char *buf, int max)
 	return f == i ? n : -1;
 }
 
-/* fix and satellite counts only; positions are not looked at */
+/* "5412.3456" (degrees and minutes) in micro degrees */
+static long nmea_angle(const char *v)
+{
+	long deg_min = 0, frac = 0, scale = 1000000;	/* minutes in units of 1e-6 */
+
+	for (; *v >= '0' && *v <= '9'; v++)
+		deg_min = deg_min * 10 + *v - '0';
+	if (*v == '.')
+		for (v++; *v >= '0' && *v <= '9' && scale > 1; v++) {
+			scale /= 10;
+			frac += (*v - '0') * scale;
+		}
+	return deg_min / 100 * 1000000 + (deg_min % 100 * 1000000 + frac) / 60;
+}
+
+/* the last position, kept as the hint for the next start (private directory of the service) */
+static void save_fix(const char *s, int len)
+{
+	static long last = -LAST_FIX_EVERY;
+	struct { long s, ns; } ts;
+	char lat[16], lon[16], ns[4], ew[4];
+	long t = now_s();
+	int fd;
+
+	if (t - last < LAST_FIX_EVERY || nmea_field(s, len, 2, lat, sizeof(lat)) < 4 ||
+	    nmea_field(s, len, 3, ns, sizeof(ns)) != 1 || nmea_field(s, len, 4, lon, sizeof(lon)) < 5 ||
+	    nmea_field(s, len, 5, ew, sizeof(ew)) != 1 || clock_gettime(CLOCK_REALTIME, &ts))
+		return;
+	last = t;
+	fd = open(LAST_FIX_PATH ".new", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0)
+		return;
+	dprintf(fd, "%ld %ld %ld\n", ns[0] == 'S' ? -nmea_angle(lat) : nmea_angle(lat),
+		ew[0] == 'W' ? -nmea_angle(lon) : nmea_angle(lon), ts.s);
+	close(fd);
+	rename(LAST_FIX_PATH ".new", LAST_FIX_PATH);
+}
+
+/* fix and satellite counts; the position itself only goes to the hint file, never to the journal */
 static void nmea_stats(const char *s, int len)
 {
 	char id[8], v[16];
@@ -249,6 +314,8 @@ static void nmea_stats(const char *s, int len)
 			dprintf(2, "lisbon-mnl-host: first fix after %ld s (%d satellites used)\n",
 				first_fix, sats_used);
 		}
+		if (hint_enabled && fix_q > 0 && sats_used >= LAST_FIX_MIN_SATS)
+			save_fix(s, len);
 	} else if (!strncmp(id + 2, "GSV", 3)) {
 		int n;
 
@@ -469,8 +536,11 @@ static void fill_driver_cfg(int dsp_fd)
 	putstr(drv_cfg, 0x139, 30, "/data/vendor/gps/");
 	for (i = 0; i < 6; i++)
 		putstr(drv_cfg, 0x157 + 0x30 * i, 0x30, epo[i]);
-	if (epo_enabled)
+	if (epo_enabled) {
 		putstr(drv_cfg, 0x157, 0x30, EPO_PATH);
+		putstr(drv_cfg, 0x157 + 0x30 * 2, 0x30, QEPO_PATH);
+		putstr(drv_cfg, 0x157 + 0x30 * 4, 0x30, QEPO_BD_PATH);
+	}
 	put32(drv_cfg, 0x280, (u32)dsp_fd);
 	put32(drv_cfg, 0x284, 0);					/* no L5 port (as mnld) */
 	put32(drv_cfg, 0x28c, 0x1900000);				/* debug log limits */
@@ -480,6 +550,8 @@ static void fill_driver_cfg(int dsp_fd)
 	putstr(drv_cfg, 0x2b6, 30, "11_1.01");				/* mnld version */
 	for (i = 0; i < 4; i++)
 		putstr(drv_cfg, 0x2d4 + 0x30 * i, 0x30, nav[i]);
+	if (epo_enabled)
+		putstr(drv_cfg, 0x2d4 + 0x30 * 2, 0x30, QEPO_GA_PATH);
 	/* extension block: offset, size, magic, version; no hardware suspend */
 	put16(drv_cfg, 0x394, 0x396);
 	put16(drv_cfg, 0x396, 0x9e);
@@ -600,37 +672,135 @@ static u32 gps_time(void)
 	return (u32)(now.sec - GPS_EPOCH + offset - TAI_GPS_DELTA);
 }
 
-static void load_epo(void)
+/* hands the orbits of one file, which the engine reads and checks for its age itself, to the engine */
+static void load_orbits(const char *path, const char *symbol, const char *name, int max)
 {
-	/* The extractor can also return GLONASS records after the GPS slots. */
+	/* The extractor of a GPS file can also return GLONASS records after the GPS slots. */
 	static u8 records[EPO_MAX_RECORDS][EPO_RECORD_SIZE] __attribute__((aligned(8)));
 	int (*extract)(u32 time, void *records);
-	int fd, i, accepted = 0;
-	u32 time;
+	int fd, i, k, valid = 0, accepted = 0;
+	u32 time, w[EPO_RECORD_WORDS], sum;
 
-	fd = open(EPO_PATH, O_RDONLY);
+	fd = open(path, O_RDONLY);
 	if (fd < 0)
 		return;
 	close(fd);
 	time = gps_time();
 	if (!time) {
-		dprintf(2, "lisbon-mnl-host: EPO unavailable: GPS time unknown\n");
+		dprintf(2, "lisbon-mnl-host: %s unavailable: GPS time unknown\n", name);
 		return;
 	}
-	extract = (int (*)(u32, void *))dlsym(0, "mtk_agps_agent_epo_extract_data");
+	extract = (int (*)(u32, void *))dlsym(0, symbol);
 	if (!extract) {
-		dprintf(2, "lisbon-mnl-host: EPO unavailable: engine has no extractor\n");
+		dprintf(2, "lisbon-mnl-host: %s unavailable: engine has no extractor\n", name);
 		return;
 	}
 	memset(records, 0, sizeof(records));
 	if (extract(time, records)) {
-		dprintf(2, "lisbon-mnl-host: EPO unavailable: no valid data for current GPS time\n");
+		dprintf(2, "lisbon-mnl-host: %s unavailable: no valid data for current GPS time\n", name);
 		return;
 	}
-	for (i = 0; i < EPO_GPS_RECORDS; i++)
+	for (i = 0; i < max; i++) {
+		memcpy(w, records[i], sizeof(w));
+		for (sum = 0, k = 0; k < EPO_RECORD_WORDS - 1; k++)
+			sum ^= w[k];
+		if (!w[0] || sum != w[EPO_RECORD_WORDS - 1])
+			continue;
+		valid++;
 		if (!mtk_gps_set_param(MNL_SET_EPO_RECORD, records[i]))
 			accepted++;
-	dprintf(2, "lisbon-mnl-host: EPO records accepted: %d/%d\n", accepted, EPO_GPS_RECORDS);
+	}
+	dprintf(2, "lisbon-mnl-host: %s records accepted: %d/%d\n", name, accepted, valid);
+}
+
+/* first word of the QEPO file (the hour it starts at), 0 = no file */
+static u32 qepo_start(void)
+{
+	u32 w = 0;
+	int fd = open(QEPO_PATH, O_RDONLY);
+
+	if (fd < 0)
+		return 0;
+	if (read(fd, &w, sizeof(w)) != sizeof(w))
+		w = 0;
+	close(fd);
+	return w;
+}
+
+/*
+ * Last known position and the system time as a hint, as from a network location provider. The uncertainty
+ * grows with the age of the fix.
+ */
+static void hint_position(int report)
+{
+	struct {
+		double lat, lon;	/* degrees */
+		float accuracy;		/* m */
+		u32 sec, nsec;		/* CLOCK_MONOTONIC */
+		u8 type, valid;
+		u8 reserved[18];
+	} loc;
+	struct { long s, ns; } now, mono;
+	char line[80], *p;
+	void *f;
+	long lat, lon, t, acc = HINT_MAX;
+
+	f = fopen(LAST_FIX_PATH, "r");
+	if (!f)
+		return;
+	p = fgets(line, sizeof(line), f);
+	fclose(f);
+	if (!p || clock_gettime(CLOCK_REALTIME, &now) || clock_gettime(CLOCK_MONOTONIC, &mono))
+		return;
+	lat = strtol(line, &p, 10);
+	lon = strtol(p, &p, 10);
+	t = strtol(p, &p, 10);
+	if (t <= 0 || t > now.s || lat < -90000000 || lat > 90000000 || lon < -180000000 || lon > 180000000)
+		return;
+	if (now.s - t < (HINT_MAX - HINT_BASE) / HINT_SPEED)
+		acc = HINT_BASE + (now.s - t) * HINT_SPEED;
+	memset(&loc, 0, sizeof(loc));
+	loc.lat = (double)lat / 1e6;
+	loc.lon = (double)lon / 1e6;
+	loc.accuracy = (float)acc;
+	loc.sec = (u32)mono.s;
+	loc.nsec = (u32)mono.ns;
+	loc.valid = 1;
+	mtk_gps_inject_nlp_location(&loc);
+	if (report)
+		dprintf(2, "lisbon-mnl-host: last position handed over as a hint, uncertainty %ld km\n", acc / 1000);
+}
+
+/* assistance for the running engine; called about once a second with the seconds since its start */
+static void assist(long age)
+{
+	static long done;	/* age of the last call that did something, 0 = nothing yet */
+	static u32 qepo;
+	u32 start;
+
+	if (age < done) {
+		done = 0;
+		qepo = 0;
+	}
+	if (age < ASSIST_DELAY || age == done)
+		return;
+	if (epo_enabled && !done)
+		load_orbits(EPO_PATH, "mtk_agps_agent_epo_extract_data", "EPO", EPO_GPS_RECORDS);
+	if (epo_enabled && (!done || age < ASSIST_REFRESH)) {
+		start = qepo_start();
+		if (start && start != qepo) {
+			load_orbits(QEPO_PATH, "mtk_agps_agent_qepo_extract_data", "QEPO GPS+GLONASS",
+				    EPO_MAX_RECORDS);
+			load_orbits(QEPO_BD_PATH, "mtk_agps_agent_qepo_bd_extract_data", "QEPO BeiDou",
+				    EPO_MAX_RECORDS);
+			load_orbits(QEPO_GA_PATH, "mtk_agps_agent_qepo_ga_extract_data", "QEPO Galileo",
+				    EPO_MAX_RECORDS);
+			qepo = start;
+		}
+	}
+	if (hint_enabled && first_fix < 0 && age < HINT_UNTIL && (!done || age / HINT_REPEAT != done / HINT_REPEAT))
+		hint_position(!done);
+	done = age;
 }
 
 struct engine {
@@ -675,8 +845,6 @@ static int engine_start(struct engine *e)
 		return -1;
 	}
 	dprintf(2, "lisbon-mnl-host: engine running\n");
-	if (epo_enabled)
-		load_epo();
 	{
 		u8 off = 0;
 
@@ -819,6 +987,8 @@ static int serve(struct engine *e, int linger, char **envp)
 				last = t;
 			}
 		}
+		if (e->fd >= 0)
+			assist(t - t0);
 		if (e->fd >= 0 && status_every > 0 && t - last >= status_every) {
 			last = t;
 			status_line();
@@ -836,8 +1006,8 @@ static int serve(struct engine *e, int linger, char **envp)
 
 static void usage(void)
 {
-	dprintf(2, "lisbon-mnl-host [-v[v]] [-s <s>] [-p <udp port>|-p 0] [-n <nmea file>] [-c <calib file>] [-d <bitmap>] [-E] [-N]\n"
-		   "lisbon-mnl-host -S [-l <s>] [-v[v]] [-s <s>] [-c <calib file>] [-d <bitmap>] [-E] [-N]\n"
+	dprintf(2, "lisbon-mnl-host [-v[v]] [-s <s>] [-p <udp port>|-p 0] [-n <nmea file>] [-c <calib file>] [-d <bitmap>] [-E] [-H] [-N]\n"
+		   "lisbon-mnl-host -S [-l <s>] [-v[v]] [-s <s>] [-c <calib file>] [-d <bitmap>] [-E] [-H] [-N]\n"
 		   "  -S      socket mode: NMEA to the clients of the systemd socket, receiver on only while\n"
 		   "          clients are connected (geoclue nmea-socket)\n"
 		   "  -l <s>  socket mode: stop the receiver <s> seconds after the last client (default 10)\n"
@@ -846,7 +1016,8 @@ static void usage(void)
 		   "  -n      also write the NMEA sentences to this file or FIFO (gpsd; contains positions!)\n"
 		   "  -c      MD NVRAM file with the GPS calibration (ML4A_000), 16 bytes at 0x40\n"
 		   "  -d      mtk_gps_delete_nv_data bitmap before the start (default 0)\n"
-		   "  -E      use cached EPO orbit assistance when available\n"
+		   "  -E      use cached EPO and QEPO orbit assistance when available\n"
+		   "  -H      keep the last position and hand it to the engine at the next start\n"
 		   "  -N      do not isolate the engine in a network namespace (opens TCP port 7000!)\n");
 	exit(2);
 }
@@ -880,6 +1051,8 @@ int main(int argc, char **argv, char **envp)
 			sock_mode = 1;
 		} else if (!strncmp(a, "-E", 3)) {
 			epo_enabled = 1;
+		} else if (!strncmp(a, "-H", 3)) {
+			hint_enabled = 1;
 		} else if (!strncmp(a, "-N", 3)) {
 			no_netns = 1;
 		} else {
@@ -926,6 +1099,7 @@ int main(int argc, char **argv, char **envp)
 
 		sleep(1);
 		t = now_s() - t0;
+		assist(t);
 		if (status_every > 0 && t - last >= status_every) {
 			last = t;
 			status_line();
