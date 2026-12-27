@@ -7,7 +7,8 @@ ConditionPathExists=/run/lisbon-stock/gnss/vendor/lib64/libmnl.so
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I /usr/libexec/lisbon/gnss-epo-update --qepo
+# "-": without a network the receiver just starts with the older data
+ExecStart=-/usr/bin/python3 -I /usr/libexec/lisbon/gnss-epo-update --qepo
 DynamicUser=yes
 User=lisbon-gnss-epo
 CacheDirectory=lisbon-gnss-epo
