@@ -21,6 +21,9 @@
  *    connected and get nothing, the host retries every 2 s,
  *  - an rfkill block under the running engine (the device reports an error) stops the engine
  *    and ends the host; clients reconnect (geoclue retries every 5 s) and wait as above.
+ *  - with -H a client may send the position of the network (geoclue: cell, WLAN) as a line
+ *    "HINT <lat> <lon> <s> <m>": 1e-6 degrees, time since 1970, accuracy. The less uncertain of
+ *    it and the last own position goes to the engine.
  *
  * The engine opens a TCP debug port (7000, all addresses) and contains AGPS/SUPL network code.
  * Therefore the engine runs in a network namespace of its own (unshare(CLONE_NEWNET) after the
@@ -158,13 +161,14 @@ int mtk_gps_inject_nlp_location(const void *location);
  */
 #define ASSIST_DELAY		3	/* s after the engine start */
 #define HINT_REPEAT		15	/* s between two hints of the position before the first fix */
-#define HINT_UNTIL		60	/* s after the start; the hint may be wrong, then leave the search alone */
+#define HINT_UNTIL		60	/* s after the start or a new hint; it may be wrong, then leave the search alone */
 #define ASSIST_REFRESH		120	/* s after the start in which a newly downloaded file is still taken */
 
 #define LAST_FIX_PATH		"/data/vendor/gps/last-fix"
 #define LAST_FIX_EVERY		60	/* s */
 #define LAST_FIX_MIN_SATS	4
 #define HINT_BASE		2000	/* m, uncertainty of a fresh hint */
+#define HINT_NETWORK		10000	/* m, the same for a position from the network: a cell can be this large */
 #define HINT_SPEED		30	/* m/s, assumed movement since the last fix */
 #define HINT_MAX		200000	/* m */
 
@@ -776,9 +780,57 @@ static u32 qepo_start(void)
 	return w;
 }
 
+struct hint {
+	long lat, lon;		/* 1e-6 degrees */
+	long time;		/* s, CLOCK_REALTIME; 0 = none */
+	long base;		/* m, uncertainty at that time */
+};
+
+/* position from the network (cell, WLAN), sent by a client of the socket */
+static struct hint net_hint;
+static long hint_since;		/* seconds since the engine start at which the hints began */
+static int hint_new;
+
+/* "<lat> <lon> <s>" in 1e-6 degrees and CLOCK_REALTIME */
+static int parse_hint(const char *line, struct hint *h, char **end)
+{
+	h->lat = strtol(line, end, 10);
+	h->lon = strtol(*end, end, 10);
+	h->time = strtol(*end, end, 10);
+	return h->time > 0 && h->lat >= -90000000 && h->lat <= 90000000 && h->lon >= -180000000 &&
+	       h->lon <= 180000000;
+}
+
+/* m, grows with the age; HINT_MAX also for a time in the future */
+static long hint_uncertainty(const struct hint *h, long now)
+{
+	long age = now - h->time;
+
+	if (age < 0 || h->base >= HINT_MAX || age >= (HINT_MAX - h->base) / HINT_SPEED)
+		return HINT_MAX;
+	return h->base + age * HINT_SPEED;
+}
+
+/* a line of a client: "HINT <lat> <lon> <s> <accuracy in m>" */
+static void client_line(const char *line)
+{
+	struct hint h;
+	char *p;
+
+	if (!hint_enabled || strncmp(line, "HINT ", 5) || !parse_hint(line + 5, &h, &p))
+		return;
+	h.base = strtol(p, 0, 10);
+	if (h.base < HINT_NETWORK)
+		h.base = HINT_NETWORK;
+	if (h.time < net_hint.time)
+		return;
+	hint_new = !net_hint.time;
+	net_hint = h;
+}
+
 /*
- * Last known position and the system time as a hint, as from a network location provider. The uncertainty
- * grows with the age of the fix.
+ * The last own position or that of the network, whichever is less uncertain, and the system time as a hint,
+ * as from a network location provider.
  */
 static void hint_position(int report)
 {
@@ -790,34 +842,38 @@ static void hint_position(int report)
 		u8 reserved[18];
 	} loc;
 	struct { long s, ns; } now, mono;
+	struct hint h = { 0 };
 	char line[80], *p;
+	int network = 0;
 	void *f;
-	long lat, lon, t, acc = HINT_MAX;
 
+	if (clock_gettime(CLOCK_REALTIME, &now) || clock_gettime(CLOCK_MONOTONIC, &mono))
+		return;
 	f = fopen(LAST_FIX_PATH, "r");
-	if (!f)
+	if (f) {
+		p = fgets(line, sizeof(line), f);
+		fclose(f);
+		if (!p || !parse_hint(line, &h, &p) || h.time > now.s)
+			h.time = 0;
+		h.base = HINT_BASE;
+	}
+	if (net_hint.time && (!h.time || hint_uncertainty(&net_hint, now.s) < hint_uncertainty(&h, now.s))) {
+		h = net_hint;
+		network = 1;
+	}
+	if (!h.time)
 		return;
-	p = fgets(line, sizeof(line), f);
-	fclose(f);
-	if (!p || clock_gettime(CLOCK_REALTIME, &now) || clock_gettime(CLOCK_MONOTONIC, &mono))
-		return;
-	lat = strtol(line, &p, 10);
-	lon = strtol(p, &p, 10);
-	t = strtol(p, &p, 10);
-	if (t <= 0 || t > now.s || lat < -90000000 || lat > 90000000 || lon < -180000000 || lon > 180000000)
-		return;
-	if (now.s - t < (HINT_MAX - HINT_BASE) / HINT_SPEED)
-		acc = HINT_BASE + (now.s - t) * HINT_SPEED;
 	memset(&loc, 0, sizeof(loc));
-	loc.lat = (double)lat / 1e6;
-	loc.lon = (double)lon / 1e6;
-	loc.accuracy = (float)acc;
+	loc.lat = (double)h.lat / 1e6;
+	loc.lon = (double)h.lon / 1e6;
+	loc.accuracy = (float)hint_uncertainty(&h, now.s);
 	loc.sec = (u32)mono.s;
 	loc.nsec = (u32)mono.ns;
 	loc.valid = 1;
 	mtk_gps_inject_nlp_location(&loc);
 	if (report)
-		dprintf(2, "lisbon-mnl-host: last position handed over as a hint, uncertainty %ld km\n", acc / 1000);
+		dprintf(2, "lisbon-mnl-host: %s position handed over as a hint, uncertainty %ld km\n",
+			network ? "network" : "last", hint_uncertainty(&h, now.s) / 1000);
 }
 
 /* assistance for the running engine; called about once a second with the seconds since its start */
@@ -830,6 +886,7 @@ static void assist(long age)
 	if (age < done) {
 		done = 0;
 		qepo = 0;
+		hint_since = 0;
 	}
 	if (age < ASSIST_DELAY || age == done)
 		return;
@@ -847,8 +904,12 @@ static void assist(long age)
 			qepo = start;
 		}
 	}
-	if (hint_enabled && first_fix < 0 && age < HINT_UNTIL && (!done || age / HINT_REPEAT != done / HINT_REPEAT))
-		hint_position(!done);
+	if (hint_new && done)
+		hint_since = age;
+	if (hint_enabled && first_fix < 0 && age - hint_since < HINT_UNTIL &&
+	    (!done || hint_new || age / HINT_REPEAT != done / HINT_REPEAT))
+		hint_position(!done || hint_new);
+	hint_new = 0;
 	done = age;
 }
 
@@ -974,15 +1035,21 @@ static int serve(struct engine *e, int linger, char **envp)
 		}
 		t = now_s();
 
-		/* clients: anything they send is ignored, EOF or an error drops them */
+		/* clients may send the position of the network; EOF or an error drops them */
 		for (i = ncl - 1; n > 0 && i >= 0; i--) {
 			short r = pfd[3 + i].revents;
 
 			if (!r)
 				continue;
-			if (!(r & (POLLERR | POLLHUP | POLLNVAL)) &&
-			    recvfrom(cl[i], buf, sizeof(buf), MSG_DONTWAIT, 0, 0) > 0)
-				continue;
+			if (!(r & (POLLERR | POLLHUP | POLLNVAL))) {
+				ssize_t len = recvfrom(cl[i], buf, sizeof(buf) - 1, MSG_DONTWAIT, 0, 0);
+
+				if (len > 0) {
+					buf[len] = 0;
+					client_line(buf);
+					continue;
+				}
+			}
 			close(cl[i]);
 			cl[i] = cl[--ncl];
 			dprintf(2, "lisbon-mnl-host: client gone (%d left)\n", ncl);
@@ -1066,7 +1133,8 @@ static void usage(void)
 		   "  -c      MD NVRAM file with the GPS calibration (ML4A_000), 16 bytes at 0x40\n"
 		   "  -d      mtk_gps_delete_nv_data bitmap before the start (default 0)\n"
 		   "  -E      use cached EPO and QEPO orbit assistance when available\n"
-		   "  -H      keep the last position and hand it to the engine at the next start\n"
+		   "  -H      keep the last position and hand it to the engine at the next start;\n"
+		   "          socket mode: or that of a client, \"HINT <lat> <lon> <s> <m>\" (1e-6 degrees, time, accuracy)\n"
 		   "  -N      do not isolate the engine in a network namespace (opens TCP port 7000!)\n");
 	exit(2);
 }
