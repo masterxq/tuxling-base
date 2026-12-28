@@ -18,8 +18,10 @@
 #                                             machine-id, host name /etc/hostname, /etc/lisbon/profil, /etc/lisbon/modem-sim (dual SIM), the
 #                                             NetworkManager connections, the radio state (NetworkManager.state,
 #                                             systemd-rfkill), the Bluetooth pairings /var/lib/bluetooth, the
-#                                             fingerprints, the energy data of vigil /var/lib/vigil and the
-#                                             libcamera tuning /etc/libcamera/ipa/mtkisp50
+#                                             fingerprints and PINs of the TEE, the wallet password and the
+#                                             application keys (/var/lib/keyhold, /etc/keyhold), the energy data of
+#                                             vigil /var/lib/vigil and the libcamera tuning /etc/libcamera/ipa/mtkisp50.
+#                                             Nothing is deleted before all of it is copied
 #   lisbon-super umzug                        copy /mobian from userdata (ext4, label lisbon-root) into the area
 #   lisbon-super einhaengen | aushaengen      area writable below /mnt/super (by hand) | read-only again
 #   lisbon-super pruefsumme                   read-only: super area: SHA-256 over all of super except the extents
@@ -43,7 +45,7 @@ ERHALT=lisbon-erhalt
 # are added separately.
 ERHALT_PFADE="etc/machine-id etc/hostname etc/lisbon/profil etc/lisbon/modem-sim etc/NetworkManager/system-connections
 	etc/libcamera/ipa/mtkisp50 var/lib/NetworkManager/NetworkManager.state var/lib/systemd/rfkill var/lib/bluetooth
-	var/lib/fprint var/lib/lisbon-fpc var/lib/vigil"
+	var/lib/fprint var/lib/lisbon-fpc var/lib/vigil etc/keyhold var/lib/keyhold"
 melde() { echo "lisbon-super: $*"; echo "LISBON-ML lisbon-super $*" > /dev/kmsg 2>/dev/null; echo "LISBON-ML lisbon-super $*" >> /tmp/init.log 2>/dev/null; }
 stirb() { melde "ERROR: $*"; exit 1; }
 find_part() {
@@ -158,14 +160,18 @@ einspielen() {
 	if [ -d $Z ]; then
 		[ -d $K ] && { umount $MP; abbilden ro; stirb "$ERHALT and /mobian both present: sort out by hand (lisbon-super einhaengen)"; }
 		mkdir -p $K/etc/ssh
-		for d in home root; do [ -d $Z/$d ] && mv $Z/$d $K/$d; done
 		cp -a $Z/etc/ssh/ssh_host_* $K/etc/ssh/ 2>/dev/null
 		for p in $ERHALT_PFADE; do
 			[ -d $Z/$p ] || [ -s $Z/$p ] || continue
 			mkdir -p $K/${p%/*}
-			cp -a $Z/$p $K/$p || { umount $MP; abbilden ro; stirb "cannot save /$p to /$ERHALT; nothing deleted, /home and /root are in /$ERHALT already: sort out by hand (lisbon-super einhaengen)"; }
+			cp -a $Z/$p $K/$p || { rm -rf $K; sync; umount $MP; abbilden ro; stirb "cannot copy /$p (disk full?); old system unchanged"; }
+		done
+		for d in home root; do
+			[ -d $Z/$d ] || continue
+			mv $Z/$d $K/$d || { umount $MP; abbilden ro; stirb "cannot move /$d to /$ERHALT; nothing deleted: sort out by hand (lisbon-super einhaengen)"; }
 		done
 		melde "user data to /$ERHALT, deleting the old /mobian ($(tr '\n' ' ' < $Z/etc/lisbon-rootfs 2>/dev/null))"
+		sync
 		rm -rf $Z
 	fi
 	rm -rf $N; mkdir $N
@@ -178,16 +184,22 @@ einspielen() {
 		stirb "archive incomplete (rc=$rc, marker or systemd missing); /mobian.neu stays, user data in /$ERHALT: repeat einspielen"
 	fi
 	if [ -d $K ]; then
-		for d in home root; do [ -d $K/$d ] && { rm -rf $N/$d; mv $K/$d $N/$d; }; done
 		cp -a $K/etc/ssh/ssh_host_* $N/etc/ssh/ 2>/dev/null
 		for p in $ERHALT_PFADE; do
 			if [ -d $K/$p ] && [ -d $N/$p ]; then cp -a $K/$p/. $N/$p/
 			elif [ -e $K/$p ]; then mkdir -p $N/${p%/*}; rm -rf $N/$p; cp -a $K/$p $N/$p
-			fi
+			fi || { sync; umount $MP; abbilden ro; stirb "cannot copy /$p into the new system (disk full?); user data in /$ERHALT: repeat einspielen"; }
 		done
-		rm -rf $K
+		# last, as a repetition deletes /mobian.neu
+		for d in home root; do
+			[ -d $K/$d ] || continue
+			rm -rf $N/$d
+			mv $K/$d $N/$d || { sync; umount $MP; abbilden ro; stirb "cannot move /$d into the new system: sort out by hand (lisbon-super einhaengen)"; }
+		done
 	fi
-	mv $N $Z
+	mv $N $Z || { sync; umount $MP; abbilden ro; stirb "/mobian.neu is complete but cannot become /mobian: sort out by hand (lisbon-super einhaengen)"; }
+	sync
+	rm -rf $K
 	melde "installed: $(tr '\n' ' ' < $Z/etc/lisbon-rootfs), $(platz)"
 	fertig
 }
