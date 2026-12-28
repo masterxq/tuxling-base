@@ -1,0 +1,127 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Charger mode: a charger was plugged into the switched-off phone and the bootloader started it for that
+# (androidboot.mode=charger). Shows the charging screen instead of starting the system:
+#   power key held for 2 s    go on starting the system
+#   charger unplugged         switch off
+# Charging itself, its temperature limits and the charge limit are up to the kernel; the limit the user has set is
+# passed on here. Whatever fails, the system starts as usual. The mode is entered at most once per start and never
+# restarts the phone, so it cannot loop.
+#
+# Off:   tuxling.nocharger on the kernel command line, or the file /etc/tuxling/no-charger-mode
+# Test:  tuxling.charger_test=<s> enters it on a usual start and goes on after <s> seconds, never switching off
+PREREQ="mobile-root"
+case $1 in
+    prereqs) echo "$PREREQ"; exit 0;;
+esac
+
+SCREEN=/usr/bin/tuxling-screen
+CHARGER=/sys/class/power_supply/pmi8998-charger
+SYS=$rootmnt
+TEST=
+MODE=
+OFF=
+
+for w in $(cat /proc/cmdline); do
+    case $w in
+        androidboot.mode=charger) MODE=1 ;;
+        tuxling.charger_test=*) TEST=${w#*=} ;;
+        tuxling.nocharger) OFF=1 ;;
+    esac
+done
+case $TEST in *[!0-9]*) TEST= ;; esac
+[ -n "$MODE$TEST" ] || exit 0
+
+log() { echo "tuxling-charger: $*" > /dev/kmsg; }
+
+if [ -n "$OFF" ] || [ -e "$SYS/etc/tuxling/no-charger-mode" ]; then
+    log "switched off, starting the system"
+    exit 0
+fi
+
+battery() {
+    for b in /sys/class/power_supply/*; do
+        [ "$(cat "$b/type" 2>/dev/null)" = Battery ] && { echo "$b"; return 0; }
+    done
+    return 1
+}
+
+# The drivers come from udev, which still works on it
+i=0
+while [ ! -e "$CHARGER/online" ] || ! battery > /dev/null || [ ! -c /dev/fb0 ]; do
+    i=$((i + 1))
+    if [ $i -gt 30 ]; then
+        log "charger, battery or display missing, starting the system"
+        exit 0
+    fi
+    sleep 0.5
+done
+log "start"
+
+# The language of the user in Plasma, else that of the system
+language() {
+    for f in "$SYS"/home/*/.config/plasma-localerc "$SYS/etc/locale.conf" "$SYS/etc/default/locale"; do
+        l=$(sed -n 's/^LANG=//p' "$f" 2>/dev/null | head -n 1)
+        [ -n "$l" ] && { echo "$l"; return; }
+    done
+    echo en
+}
+
+# The charge limit as UPower keeps it for the running system: 1 in its state file = on, the thresholds are in the
+# battery hwdb. The kernel starts without a limit.
+charge_limit() {
+    [ "$(cat "$SYS/var/lib/upower/charging-threshold-status" 2>/dev/null)" = 1 ] || return 0
+    b=$(battery) || return 0
+    l=$(cat "$SYS/usr/lib/udev/hwdb.d/61-tuxling-battery.hwdb" "$SYS/etc/udev/hwdb.d/61-tuxling-battery.hwdb" 2>/dev/null \
+        | sed -n 's/^ *CHARGE_LIMIT=\([0-9]*,[0-9]*\).*/\1/p' | tail -n 1)
+    [ -n "$l" ] || l=75,80
+    if echo "${l#*,}" > "$b/charge_control_end_threshold" && echo "${l%,*}" > "$b/charge_control_start_threshold"; then
+        log "charge limit $l"
+    else
+        log "charge limit $l refused"
+    fi
+}
+charge_limit 2>/dev/null
+
+# The kernel feeds its watchdog only until watchdog.open_timeout; nobody else does before systemd starts
+busybox watchdog -F -T 30 -t 10 /dev/watchdog 2>/dev/null &
+WATCHDOG=$!
+SLEEP=
+rm -f /run/tuxling-charger-continue
+if [ -n "$TEST" ]; then
+    { sleep "$TEST"; : > /run/tuxling-charger-continue; } &
+    SLEEP=$!
+fi
+
+# The start picture holds the display
+if [ -x /usr/bin/plymouth ] && plymouth --ping 2>/dev/null; then
+    plymouth quit 2>/dev/null
+    PLYMOUTH=1
+fi
+
+why=$($SCREEN charge -l "$(language)" -w /run/tuxling-charger-continue 2> /run/tuxling-charger.log) || why=error
+while read -r l; do log "$l"; done < /run/tuxling-charger.log
+log "end ($why)"
+[ -z "$SLEEP" ] || kill $SLEEP 2>/dev/null
+
+if [ "$why" = unplugged ] && [ -z "$TEST" ]; then
+    # Not while some input is still there: the phone would only start again
+    sleep 1
+    if [ "$(cat $CHARGER/online 2>/dev/null)" = 0 ]; then
+        log "switching off"
+        umount "$SYS" 2>/dev/null
+        sync
+        busybox poweroff -f
+        sleep 10
+        log "still here, starting the system"
+        mountpoint -q "$SYS" || exec busybox reboot -f
+    fi
+fi
+
+# Stops the watchdog; systemd starts it again
+kill $WATCHDOG 2>/dev/null
+wait $WATCHDOG 2>/dev/null
+if [ -n "$PLYMOUTH" ] && [ -e /scripts/init-premount/plymouth ]; then
+    sh /scripts/init-premount/plymouth 2>/dev/null
+fi
+exit 0

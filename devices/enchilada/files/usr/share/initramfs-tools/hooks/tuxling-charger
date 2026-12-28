@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Charger mode of the switched-off phone (scripts/local-bottom/tuxling-charger): the charging screen, and the drivers
+# that charge the battery, measure it and read the power key. The charger driver does not charge without the gauge.
+set -e
+
+PREREQS=""
+case $1 in
+    prereqs) echo "${PREREQS}"; exit 0;;
+esac
+
+. /usr/share/initramfs-tools/hook-functions
+
+copy_exec /usr/lib/tuxling/tuxling-screen /usr/bin
+manual_add_modules gpi i2c-qcom-geni bq27xxx_battery_i2c qcom-spmi-rradc qcom_smbx qcom_pmic_tcpm \
+    qcom_usb_vbus-regulator rtc-pm8xxx thermal-generic-adc pm8941-pwrkey qcom_wdt
