@@ -6,8 +6,8 @@ OnePlus 6 ("enchilada").
 
 | Package | Content |
 |---|---|
-| `tuxling-common` | configuration, services and scripts every phone uses: package sources, session, login, SSH, journal, appearance, USB network to the PC |
-| `tuxling-lisbon` | Moto G60s: start profiles and themes, sound, modem, GNSS, fingerprint, camera, sensors, kernel selection |
+| `tuxling-common` | configuration, services and scripts every phone uses: package sources, session, login, SSH, journal, appearance, USB network to the PC, kernel selection and fallback |
+| `tuxling-lisbon` | Moto G60s: start profiles and themes, sound, modem, GNSS, fingerprint, camera, sensors |
 | `tuxling-enchilada` | OnePlus 6: sound, sensors, SIM slot, firmware in the initramfs |
 
 The packages also carry the package selection of the system: `tuxling-common` depends on the packages of the common
@@ -24,6 +24,13 @@ them with `apt update && apt upgrade`.
 Not part of these packages, so not updated this way: the boot image with its initramfs (it comes with the kernel
 package), the stock data of the device (written by the installer) and what only the image build sets up once
 (`devices/<device>/anlegen/`, users).
+
+### Kernel
+A new kernel package is written to the boot partition of the running slot and runs on trial. Once the system has
+started completely and run for five minutes, it counts as good. After three failed starts the initramfs writes the
+last good kernel back and restarts; the phone reports that after the login. `tuxling-kernel-select` lists the kernels
+and chooses one; the newest three packages stay installed. A kernel that hangs before the root file system is mounted
+does not reach this code: then the installer repairs the boot partition from the PC.
 
 ## Layout
 ```

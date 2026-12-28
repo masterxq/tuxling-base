@@ -89,6 +89,7 @@ deb() {
 log "version $VERSION, devices: $(echo $DEVICES)"
 
 # ---- tuxling-common ----
+# Replaces tuxling-lisbon: tuxling-kernel-select was in that package before
 K=$W/common
 tree "$CO/files" "$K"
 tree "$CO/aussehen/files" "$K"
@@ -102,7 +103,7 @@ device uses (package sources, session, login, SSH, journal, appearance, USB
 network to the PC). Depends on the packages of the common package lists." \
 "Provides: mobile-usb-networking
 Conflicts: mobile-usb-networking
-Replaces: mobile-usb-networking"
+Replaces: mobile-usb-networking, tuxling-lisbon (<< $VERSION)"
 
 # ---- tuxling-<device> ----
 # devices/<device>/package.sh sets DEVICE_NAME and DEVICE_ARCH and defines

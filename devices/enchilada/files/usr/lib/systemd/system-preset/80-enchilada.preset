@@ -4,3 +4,5 @@ enable lisbon-erststart.service
 enable plasmalogin.service
 # update through tuxling-installer right after the installation
 enable tuxling-installer-update.service
+# kernel on probation: confirmed after a successful start
+enable tuxling-kernel-boot-ok.service

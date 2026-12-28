@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Confirms a new kernel (tuxling-kernel-select --boot-ok): the start is complete, the login screen or the session
+# runs, and the system has run for another LAUFZEIT seconds (sleep does not count the time in the system sleep).
+# Otherwise nothing is confirmed, and after three such starts the initramfs falls back to the last good kernel. If
+# the system is shut down cleanly before, "tuxling-kernel-select --shutdown" (ExecStop) gives the try back.
+set -u
+K=/usr/sbin/tuxling-kernel-select
+LAUFZEIT=${TUXLING_BOOT_OK_LAUFZEIT:-300}
+
+# a job that never ends must not block the confirmation for ever
+timeout 600 systemctl is-system-running --wait > /dev/null 2>&1
+$K --notify &
+sleep "$LAUFZEIT"
+systemctl -q is-active display-manager.service || { echo "no display manager running, kernel not confirmed"; exit 0; }
+$K --boot-ok && $K --prune

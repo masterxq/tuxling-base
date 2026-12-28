@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# OnePlus 6: part of tuxling-kernel-select (sourced). The boot image is built on the phone, because its initramfs
+# holds the firmware from the Android partitions: kernel with the device tree appended, initramfs, and the header
+# fields and command line of the image in the boot partition.
+KERNEL_PACKAGES='linux-image-*-enchilada-*'
+DTB=qcom/sdm845-oneplus-enchilada.dtb
+
+device_slot() { s=$(qbootctl -x 2>/dev/null) || return 1; case "$s" in _a|_b) echo "${s#_}" ;; *) return 1 ;; esac; }
+
+device_image() {   # device_image <krel> <file>
+	dv=$R/boot/vmlinuz-$1 di=$R/boot/initrd.img-$1 dd=$R/usr/lib/linux-image-$1/$DTB do=$2
+	for f in "$dv" "$di" "$dd"; do [ -s "$f" ] || { echo "$f missing" >&2; return 1; }; done
+	dp=$(bootpart) && dw=$(mktemp -d) || return 1
+	# the options as mkbootimg takes them, quoted by unpack_bootimg for a shell
+	unpack_bootimg --format mkbootimg --out "$dw" --boot_img "$dp" > "$dw/args" \
+		&& cat "$dv" "$dd" > "$dw/kernel" && cp "$di" "$dw/ramdisk" \
+		&& eval "set -- $(cat "$dw/args")" && mkbootimg "$@" -o "$do"
+	dr=$?
+	rm -rf "$dw"
+	return $dr
+}

@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The running, the chosen and the last good kernel stay installed. Arguments of the kernel packages: <krel> <vmlinuz>
+case "${DEB_MAINT_PARAMS:-}" in *remove*) exec /usr/sbin/tuxling-kernel-select --check-remove "$1" ;; esac
+exit 0

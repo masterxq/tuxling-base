@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Moto G60s: part of tuxling-kernel-select (sourced). The boot images come with the kernel packages.
+# The bootloader counts the starts: lisbon-bootctl sets successful_boot=0 and 7 tries for the running slot in misc, the
+# bootloader takes one off per start. The initramfs reads the counter and falls back after 3 failed starts;
+# markboot reports the success.
+KERNEL_PACKAGES='linux-image-*-lisbon-*'
+BOOTCTL=${TUXLING_BOOTCTL:-/usr/lib/lisbon/lisbon-bootctl}
+bootctl() { "$BOOTCTL" "$@" ${TUXLING_KERNEL_MISC:+"$TUXLING_KERNEL_MISC"}; }
+
+counter_new() { bootctl set-tries laufend $VERSUCHE --yes >/dev/null; }
+
+counter_back() {   # counter_back <tries at the beginning>
+	w=$(bootctl get laufend) || return 1
+	set -- "$1" $w
+	[ "$4" = 0 ] && [ "$3" -lt "$1" ] || return 1
+	bootctl set-tries laufend $(($3 + 1)) --yes >/dev/null || return 1
+	echo "$(($3 + 1)) of $1 left"
+}
