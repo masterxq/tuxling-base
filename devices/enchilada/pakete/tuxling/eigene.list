@@ -1,0 +1,4 @@
+# Packages only for enchilada from the package source tuxling.
+# VA-API driver for the video codec Venus (pocket-debs recipe qcom-va-driver); users e.g. Firefox, mpv, ffmpeg. VP9 and
+# encoding need the Venus fixes of the kernel branch op6/integration
+qcom-va-driver
