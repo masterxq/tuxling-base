@@ -16,7 +16,7 @@
 # Interface with the installer (same port as the proxy, every request with token=<token>):
 #   GET  /tuxling/hello                            answer "tuxling-installer <unix time of the PC>"
 #   POST /tuxling/status?step=<s>&percent=<n>      body: one line of text; steps start, update, upgrade, install,
-#                                                  done, failed
+#                                                  session, done, failed
 #   GET  /tuxling/debs/<name>                      the .deb file
 # Tests on the PC: TUXLING_UPDATE_DIR instead of /var/lib/tuxling/installer, TUXLING_APT_HELPER instead of
 # /usr/lib/apt/apt-helper, TUXLING_APT_DIR instead of /etc/apt, apt-get from PATH.
@@ -141,6 +141,27 @@ if [ ${#PAKETE[@]} -gt 0 ] && ! lauf install -y --no-install-recommends install 
 	done
 fi
 apt-get -q clean
+
+# The person at the phone sees only the display: without a session on it the installation is not good, whatever apt says.
+# sitzung: is somebody logged in on the display (the automatic login; the login manager itself has the class greeter)?
+sitzung() {
+	local s
+	for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+		case "$(loginctl show-session "$s" -p Seat -p Class -p State 2>/dev/null | sort | tr '\n' ' ')" in
+			"Class=user Seat=seat0 State="[ao]*) return 0 ;;
+		esac
+	done
+	return 1
+}
+if systemctl -q is-enabled display-manager.service 2>/dev/null; then
+	i=0
+	until sitzung; do
+		i=$((i + 1))
+		[ $i -le "${TUXLING_SITZUNG_WARTEN:-60}" ] || { MANGEL="${MANGEL:+$MANGEL, }nobody is logged in on the display, it stays black (journalctl -u display-manager)"; break; }
+		[ $i != 1 ] || melde session 0 "waiting for the user interface"
+		sleep 1
+	done
+fi
 [ -z "$MANGEL" ] || fehler "$MANGEL"
 melde done 100 "up to date${APPS:+, installed: $APPS}${DEBS:+, own packages: $(echo "$DEBS" | wc -w)}"
 ende 0
