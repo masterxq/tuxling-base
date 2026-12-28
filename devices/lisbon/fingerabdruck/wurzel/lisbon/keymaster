@@ -1,0 +1,22 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Starts the Keymaster HAL of the manufacturer (lisbon-keymaster.service). It tells the trusted environment the version
+# of Android and the patch levels, to which the keys are bound; they come from the vbmeta images of the same stock data.
+set -eu
+props=/run/lisbon-props
+# property <name> <image> <key>: in the image a key and its value end with a zero byte
+property() {
+	value=$(/bin/busybox tr '\0' '\n' < "/keymaster/$2" | /bin/busybox grep -a -A 1 "$3\$" | /bin/busybox sed -n '2p')
+	case "$value" in
+		''|*[!0-9.-]*) echo "<3>$3 not found in $2" >&2; exit 1 ;;
+	esac
+	echo "$value" > "$props/$1"
+}
+property ro.build.version.release vbmeta_system.img com.android.build.system.os_version
+property ro.build.version.security_patch vbmeta_system.img com.android.build.system.security_patch
+property ro.vendor.build.security_patch vbmeta.img com.android.build.vendor.security_patch
+printf true > $props/hwservicemanager.ready
+printf true > $props/ro.hidl.enabled
+export LD_LIBRARY_PATH=/vendor/lib64:/keymaster/lib64:/system/lib64:/lisbon/lib
+export LD_PRELOAD=/lisbon/lib/liblisbon-propshim.so
+exec /system/bin/linker64 /keymaster/bin/hw/android.hardware.keymaster@4.1-service.trustonic

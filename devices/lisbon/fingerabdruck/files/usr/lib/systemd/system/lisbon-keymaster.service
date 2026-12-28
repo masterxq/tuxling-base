@@ -1,0 +1,47 @@
+# Keys of the TEE for keyhold: the Keymaster HAL of the manufacturer (docs/fingerabdruck.md). It registers with
+# keyhold-android-tee.service, which is the service manager of /dev/vndbinder and starts it.
+[Unit]
+Description=Keymaster HAL for keyhold
+ConditionPathExists=/run/lisbon-stock/fingerabdruck/keymaster/bin/hw/android.hardware.keymaster@4.1-service.trustonic
+Requires=lisbon-fpc-tee.service
+BindsTo=keyhold-android-tee.service
+After=lisbon-fpc-tee.service keyhold-android-tee.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/bin/busybox sh /lisbon/keymaster
+Restart=always
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=10
+# the HAL logs every call; only what this package says itself is worth keeping
+SyslogLevel=debug
+LogLevelMax=notice
+# Runtime root as for the fingerprint, and the Keymaster files of the stock data. No state.
+RootDirectory=/usr/lib/lisbon/fingerabdruck/wurzel
+BindReadOnlyPaths=/run/lisbon-stock/fingerabdruck/system:/system /run/lisbon-stock/fingerabdruck/vendor:/vendor /usr/bin/busybox:/bin/busybox
+BindReadOnlyPaths=/run/lisbon-stock/fingerabdruck/keymaster:/keymaster
+MountAPIVFS=yes
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+UMask=0077
+LimitCORE=0
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RuntimeDirectory=lisbon-keymaster
+RuntimeDirectoryMode=0700
+BindPaths=/run/lisbon-keymaster:/run/lisbon-props
+DeviceAllow=/dev/vndbinder rw
+DeviceAllow=/dev/mobicore-user rw
+BindPaths=/dev/vndbinder:/dev/hwbinder /dev/mobicore-user
