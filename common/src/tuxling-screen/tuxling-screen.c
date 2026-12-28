@@ -6,10 +6,10 @@
  *       Speedometer of the charging power, like the application wattling. The display goes dark after -b seconds
  *       (default 20) or with a short press of the power key; another short press shows it again. Touches do nothing,
  *       in a pocket or a hand they come by themselves. Prints one word on standard output and ends:
- *         power      the power key was held for 2 s
+ *         power      the power key was held for 2 s; a bar shows the time while it is held
  *         unplugged  the charger has gone
  *         continue   the file given with -w exists
- *       A line about the charge goes to standard error when the state changes and every 60 s.
+ *       A line about the charge goes to standard error when the state changes and every 60 s, another one for the power key.
  *   tuxling-screen splash
  *       The start picture; it stays on the display after the program has ended.
  *
@@ -676,12 +676,18 @@ static void look(struct reading *r)
 		float v = value(d, "voltage_now", 1e-6f), a = value(d, "current_now", 1e-6f);
 
 		if (starts(e->d_name, "tcpm-source-psy")) {	/* what was agreed, not what flows */
+			float w = better(v, value(d, "voltage_max", 1e-6f)) * value(d, "current_max", 1e-6f);
+
+			if (!(w > 0))	/* nothing: the charger is not known to the port, as behind a USB-A cable */
+				continue;
 			contract = 1;
 			slurp(b, sizeof(b), d, "usb_type");
 			pd = strstr(b, "[PD") != NULL;
-			r->cmax = better(r->cmax, better(v, value(d, "voltage_max", 1e-6f)) * value(d, "current_max", 1e-6f));
+			r->cmax = better(r->cmax, w);
 			continue;
 		}
+		if (starts(e->d_name, "pmi8998-charger"))	/* the input limit for the type of charger, at 5 V */
+			r->cmax = better(r->cmax, 5 * value(d, "current_max", 1e-6f));
 		if (starts(e->d_name, "sc8551"))
 			direct = 1;
 		if (!isnan(v) && !isnan(a)) {	/* in parallel on the same input */
@@ -825,6 +831,21 @@ static void info_draw(const struct reading *r, int left)
 		}
 }
 
+/* The power key is held: how far it is (0..1), or nothing (negative) */
+#define HOLD_Y 806.0f
+
+static void hold_draw(float part)
+{
+	restore(0, HOLD_Y, DESIGN_W, DESIGN_H);
+	if (part < 0)
+		return;
+	text(pic, &regular, 16, 0, DESIGN_W / 2, HOLD_Y + 18, 0.5f, ICE,
+	     part < 1 ? tr("Keep holding to start", "Zum Starten weiter halten") : tr("Starting, release the key", "Startet, Taste loslassen"));
+	stroke(pic, 106, HOLD_Y + 36, 306, HOLD_Y + 36, 6, ANTHRACITE, 1);
+	if (part > 0)
+		stroke(pic, 106, HOLD_Y + 36, 106 + 200 * fminf(part, 1), HOLD_Y + 36, 6, EMBER, 1);
+}
+
 static void still_labels(void)
 {
 	const char *l[2][4] = {
@@ -960,7 +981,7 @@ static const char *charge(double lit_s, const char *weiter)
 	struct reading r;
 	double t0 = now(), lit_until = t0 + lit_s, next_look = 0, next_report = 0, down = 0, gone = 0, steady = 0, last = t0;
 	float shown = 0, drawn = -1, amp = 0, phase = 0;
-	int dark = 0, left = -1, frame = 0, seen = 0, fresh = 1, woke = 0;
+	int dark = 0, left = -1, frame = 0, seen = 0, fresh = 1, woke = 0, hint = 0;
 	enum state was = UNPLUGGED;
 
 	light_find();
@@ -978,8 +999,12 @@ static const char *charge(double lit_s, const char *weiter)
 
 		if (weiter && !access(weiter, F_OK))
 			return "continue";
-		if (down && t - down >= HOLD_S)
+		if (down && t - down >= HOLD_S) {
+			fprintf(stderr, "power key held\n");
+			hold_draw(1);
+			show(HOLD_Y, DESIGN_H);
 			return "power";
+		}
 		if (!nin && fmod(t, 5) < 0.1)
 			input_find();
 
@@ -1025,6 +1050,7 @@ static const char *charge(double lit_s, const char *weiter)
 			shown = 0;
 			gauge_draw(0, r.cmax, 1);
 			info_draw(&r, left);
+			hold_draw(-1);
 			show(0, DESIGN_H);
 			light_set(40);
 		} else if (!dark && t >= lit_until) {
@@ -1053,6 +1079,12 @@ static const char *charge(double lit_s, const char *weiter)
 			}
 		}
 
+		if (!dark && (down || hint)) {
+			hint = down > 0;
+			hold_draw(hint ? (t - down) / HOLD_S : -1);
+			show(HOLD_Y, DESIGN_H);
+		}
+
 		int wait = dark ? (next_look - now()) * 1000 : FRAME_MS - (now() - t) * 1000;
 
 		if (down)
@@ -1071,11 +1103,14 @@ static const char *charge(double lit_s, const char *weiter)
 						if (e.value && !down) {
 							down = now();
 							woke = dark;
+							fprintf(stderr, "power key pressed\n");
 							lit_until = down + lit_s;
 						} else if (!e.value) {
 							/* the press that lit the display does not put it out again */
 							if (down && !woke && now() - down < SHORT_S)
 								lit_until = 0;
+							if (down)
+								fprintf(stderr, "power key released after %.1f s\n", now() - down);
 							down = 0;
 						}
 					}
@@ -1142,6 +1177,7 @@ static void fb_name(int proc, char *s, size_t n)
  * The picture stands in the framebuffer of the bootloader and is gone when the display driver takes over. A process in
  * the background draws it again then. It outlives switch_root: /proc and /dev move, so they are used through open
  * directories. It ends when a session has taken the terminal; without one, or on SIGTERM, the text console is back.
+ * Where the display driver is built in, it is there before this program: nothing to draw again then.
  */
 static int splash_stay(void)
 {
@@ -1152,6 +1188,8 @@ static int splash_stay(void)
 	pid_t pid;
 
 	fb_name(proc, first, sizeof(first));
+	if (strstr(first, "drmfb"))
+		again = 2;	/* the display driver was there first, only the session is still to come */
 	pid = fork();
 	if (pid)
 		return pid < 0;
@@ -1164,7 +1202,7 @@ static int splash_stay(void)
 	fb = -1;
 
 	for (double end = now() + TAKEOVER_S; !stop && now() < end; usleep(again == 1 ? 200000 : 50000)) {
-		struct vt_mode vt;
+		struct vt_mode vt = { .mode = VT_AUTO };
 
 		if (again < 2) {
 			fb_name(proc, name, sizeof(name));
@@ -1180,7 +1218,12 @@ static int splash_stay(void)
 			if (!again++)	/* once more, in case the console was just being set up */
 				end = now() + TAKEOVER_S;
 		}
-		if (tty >= 0 && !ioctl(tty, VT_GETMODE, &vt) && vt.mode == VT_PROCESS)
+		if (tty >= 0 && ioctl(tty, VT_GETMODE, &vt) && errno == EIO) {	/* hung up by the system, for the session */
+			close(tty);
+			tty = openat(dev, "tty0", O_RDWR | O_CLOEXEC | O_NOCTTY);
+			continue;
+		}
+		if (tty >= 0 && vt.mode == VT_PROCESS)
 			return 0;
 	}
 	if (tty >= 0)
