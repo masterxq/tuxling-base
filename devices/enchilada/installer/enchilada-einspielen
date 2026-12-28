@@ -5,10 +5,16 @@
 #
 # The archive is unpacked next to the old system (<wurzel>/tuxling-neu); only when it is complete (marker
 # etc/lisbon-rootfs and systemd present) the old system goes away, so a broken transfer leaves the old system as it
-# was. Taken over from an old system (a clean installation creates the file system anew first): /home, /root, the SSH host keys and ERHALT_PFADE (folders are
-# merged into those of the archive, files replace those of the archive). Firmware extracted by droid-juicer is not
-# taken over: droid-juicer runs again on the first start and takes it from the partitions. If one of them cannot be
-# copied (disk full), the old system stays as well.
+# was. Taken over from an old system (a clean installation creates the file system anew first): /home and /root, which
+# never move, the SSH host keys and ERHALT_PFADE (folders are merged into those of the archive, files replace those of
+# the archive). Firmware extracted by droid-juicer is not taken over: droid-juicer runs again on the first start and
+# takes it from the partitions. If one of them cannot be copied (disk full), the old system stays as well.
+# The name of the new tree says how far it is, so that the next call finishes what was interrupted (power loss) before
+# it installs its own archive. In between there is no /usr, so that nobody starts half a system and changes data in it:
+#   /tuxling-neu               not complete
+#   /tuxling-ready with /usr   the old system still counts, as it may have been in use since; the new tree goes
+#   /tuxling-ready             complete: the rest of the old system goes away
+#   /tuxling-moving            the old system is gone: the rest of the new one goes to its place, /usr last
 # Output on stdout; on failure the last line is "ERROR: <reason>", exit code 1.
 set -u
 W=${1:-}
@@ -16,10 +22,40 @@ W=${1:-}
 ERHALT_PFADE="etc/machine-id etc/default/tuxling-sim etc/NetworkManager/system-connections
 	var/lib/NetworkManager/NetworkManager.state var/lib/systemd/rfkill var/lib/bluetooth var/lib/vigil etc/keyhold
 	var/lib/keyhold"
-N=$W/tuxling-neu
+N=$W/tuxling-neu; READY=$W/tuxling-ready; MOVING=$W/tuxling-moving
 stirb() { echo "ERROR: $*"; exit 1; }
 platz() { df -k "$W" | awk 'NR == 2 {printf "%d MiB free", $4 / 1024}'; }
 
+# From a complete new tree to the system; can be interrupted at any point and called again
+umschalten() {
+	if [ -d "$READY" ]; then
+		for e in "$W"/* "$W"/.[!.]* "$W"/..?*; do
+			[ -e "$e" ] || [ -L "$e" ] || continue
+			case "${e##*/}" in tuxling-ready|lost+found|home|root) continue ;; esac
+			rm -rf "$e" || stirb "${e##*/} cannot be removed; the new system is in /tuxling-ready, repeat"
+		done
+		sync
+		mv "$READY" "$MOVING" || stirb "/tuxling-ready cannot be renamed, repeat"
+		sync
+	fi
+	[ -d "$MOVING" ] || return 0
+	for e in "$MOVING"/* "$MOVING"/.[!.]* "$MOVING"/..?*; do
+		[ -e "$e" ] || [ -L "$e" ] || continue
+		[ "${e##*/}" != usr ] || continue
+		case "${e##*/}" in home|root) [ -d "$W/${e##*/}" ] && { rm -rf "$e"; continue; } ;; esac
+		mv "$e" "$W/" || stirb "${e##*/} not moved; the rest is in /tuxling-moving, repeat"
+	done
+	sync
+	[ ! -d "$MOVING/usr" ] || mv "$MOVING/usr" "$W/" || stirb "usr not moved; it is in /tuxling-moving, repeat"
+	rmdir "$MOVING" || stirb "/tuxling-moving is not empty, repeat"
+	sync
+}
+
+[ -d "$READY" ] && [ -d "$W/usr" ] && rm -rf "$READY"
+if [ -d "$READY" ] || [ -d "$MOVING" ]; then
+	echo "enchilada-einspielen: finishing an interrupted installation"
+	umschalten
+fi
 rm -rf "$N"; mkdir "$N" || stirb "$N cannot be created"
 echo "enchilada-einspielen: unpacking to /tuxling-neu ($(platz)) ..."
 gzip -dc | tar -x -p --numeric-owner -f - -C "$N"; rc=$?
@@ -30,31 +66,20 @@ fi
 alt=0
 [ -e "$W/etc/os-release" ] || [ -e "$W/usr/lib/systemd/systemd" ] && alt=1
 if [ $alt = 1 ]; then
-	cp -a "$W"/etc/ssh/ssh_host_* "$N/etc/ssh/" 2>/dev/null
+	for f in "$W"/etc/ssh/ssh_host_*; do
+		[ -f "$f" ] || continue
+		cp -a "$f" "$N/etc/ssh/" || { rm -rf "$N"; sync; stirb "cannot copy the SSH host keys (disk full?); old system unchanged"; }
+	done
 	for p in $ERHALT_PFADE; do
 		if [ -d "$W/$p" ] && [ -d "$N/$p" ]; then cp -a "$W/$p/." "$N/$p/"
 		elif [ -d "$W/$p" ] || [ -s "$W/$p" ]; then mkdir -p "$N/${p%/*}"; rm -rf "${N:?}/$p"; cp -a "$W/$p" "$N/$p"
 		fi || { rm -rf "$N"; sync; stirb "cannot copy /$p (disk full?); old system unchanged"; }
 	done
-	# last: from here on the old system is incomplete
-	for d in home root; do
-		[ -d "$W/$d" ] || continue
-		rm -rf "${N:?}/$d"
-		mv "$W/$d" "$N/$d" || stirb "/$d cannot be moved; the rest of the new system is in /tuxling-neu"
-	done
 	echo "enchilada-einspielen: kept: /home, /root, SSH host keys, $(echo $ERHALT_PFADE | wc -w) paths"
 fi
 sync
-# old system away (everything but the new tree and lost+found), then the new one in place
-for e in "$W"/* "$W"/.[!.]* "$W"/..?*; do
-	[ -e "$e" ] || [ -L "$e" ] || continue
-	case "${e##*/}" in tuxling-neu|lost+found) continue ;; esac
-	rm -rf "$e" || stirb "${e##*/} cannot be removed; the new system is in /tuxling-neu"
-done
-for e in "$N"/* "$N"/.[!.]* "$N"/..?*; do
-	[ -e "$e" ] || [ -L "$e" ] || continue
-	mv "$e" "$W/" || stirb "${e##*/} not moved; the rest is in /tuxling-neu"
-done
-rmdir "$N"
+mv "$N" "$READY" || stirb "/tuxling-neu cannot be renamed; old system unchanged"
+[ ! -d "$W/usr" ] || mv "$W/usr" "$W/tuxling-old-usr" || { rm -rf "$READY"; stirb "/usr cannot be renamed; old system unchanged"; }
 sync
+umschalten
 echo "enchilada-einspielen: installed: $(tr '\n' ' ' < "$W/etc/lisbon-rootfs")$(platz)"

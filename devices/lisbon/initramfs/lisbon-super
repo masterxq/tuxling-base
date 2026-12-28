@@ -143,6 +143,35 @@ anlegen() {
 	fertig
 }
 
+# stop with the area read-only again
+halt() { sync; umount $MP; abbilden ro; stirb "$*"; }
+# /home and /root of /mobian.old to the copies, then the rest of it goes away; can be interrupted at any point and called again
+beiseite() {
+	sync
+	for d in home root; do
+		[ -d $O/$d ] || continue
+		[ ! -d $K/$d ] || halt "/$d both in /mobian.old and /$ERHALT: sort out by hand (lisbon-super einhaengen)"
+		mv $O/$d $K/$d || halt "cannot move /$d to /$ERHALT; nothing deleted: repeat einspielen"
+	done
+	melde "user data to /$ERHALT, deleting the old /mobian ($(tr '\n' ' ' < $O/etc/lisbon-rootfs 2>/dev/null))"
+	sync
+	rm -rf $O || halt "cannot delete the old /mobian; user data in /$ERHALT: repeat einspielen"
+	sync
+}
+# From /mobian.ready to /mobian; can be interrupted at any point and called again
+umschalten() {
+	sync
+	for d in home root; do
+		[ -d $K/$d ] || continue
+		rm -rf $R/$d
+		mv $K/$d $R/$d || halt "cannot move /$d into the new system; it is in /$ERHALT: repeat einspielen"
+	done
+	sync
+	rm -rf $K || halt "cannot delete /$ERHALT: repeat einspielen"
+	mv $R $Z || halt "cannot rename /mobian.ready: repeat einspielen"
+	sync
+}
+
 einspielen() {
 	SRC=${1:-}
 	[ -n "$SRC" ] || { sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
@@ -153,26 +182,37 @@ einspielen() {
 		fi
 	fi
 	rw_einhaengen
-	Z=$MP/mobian; N=$MP/mobian.neu; K=$MP/$ERHALT
+	Z=$MP/mobian; N=$MP/mobian.neu; K=$MP/$ERHALT; O=$MP/mobian.old; R=$MP/mobian.ready
 	# Not enough space for two systems side by side: put the user data of the old /mobian aside inside the file
-	# system (mv), delete the old system, then unpack. If unpacking fails, $ERHALT stays
-	# and another call takes the data from there.
+	# system, delete the old system, then unpack. If unpacking fails, $ERHALT stays and another call takes the data
+	# from there. An interruption (power loss) at any point is finished by the next call; in between there is no
+	# /mobian, so that nobody starts half a system and changes data in it:
+	#   /mobian and $ERHALT   only copies there, maybe out of date by now: they are made anew
+	#   /mobian.old           $ERHALT has all copies: /home and /root go there, the old system goes away
+	#   $ERHALT               unpack
+	#   /mobian.ready         the new system with all copies: /home and /root are still to come, then its name
+	if [ -d $O ] || [ -d $R ]; then
+		[ ! -d $Z ] || halt "an interrupted installation and /mobian both present: sort out by hand (lisbon-super einhaengen)"
+		melde "finishing an interrupted installation"
+		[ ! -d $O ] || beiseite
+		[ ! -d $R ] || umschalten
+	fi
 	if [ -d $Z ]; then
-		[ -d $K ] && { umount $MP; abbilden ro; stirb "$ERHALT and /mobian both present: sort out by hand (lisbon-super einhaengen)"; }
+		[ -d $K/home ] || [ -d $K/root ] && halt "$ERHALT and /mobian both present: sort out by hand (lisbon-super einhaengen)"
+		rm -rf $K
 		mkdir -p $K/etc/ssh
-		cp -a $Z/etc/ssh/ssh_host_* $K/etc/ssh/ 2>/dev/null
+		for f in $Z/etc/ssh/ssh_host_*; do
+			[ -f $f ] || continue
+			cp -a $f $K/etc/ssh/ || { rm -rf $K; halt "cannot copy the SSH host keys (disk full?); old system unchanged"; }
+		done
 		for p in $ERHALT_PFADE; do
 			[ -d $Z/$p ] || [ -s $Z/$p ] || continue
 			mkdir -p $K/${p%/*}
-			cp -a $Z/$p $K/$p || { rm -rf $K; sync; umount $MP; abbilden ro; stirb "cannot copy /$p (disk full?); old system unchanged"; }
+			cp -a $Z/$p $K/$p || { rm -rf $K; halt "cannot copy /$p (disk full?); old system unchanged"; }
 		done
-		for d in home root; do
-			[ -d $Z/$d ] || continue
-			mv $Z/$d $K/$d || { umount $MP; abbilden ro; stirb "cannot move /$d to /$ERHALT; nothing deleted: sort out by hand (lisbon-super einhaengen)"; }
-		done
-		melde "user data to /$ERHALT, deleting the old /mobian ($(tr '\n' ' ' < $Z/etc/lisbon-rootfs 2>/dev/null))"
 		sync
-		rm -rf $Z
+		mv $Z $O || { rm -rf $K; halt "cannot rename /mobian; old system unchanged"; }
+		beiseite
 	fi
 	rm -rf $N; mkdir $N
 	melde "unpacking to /mobian.neu ($(platz)) ..."
@@ -184,22 +224,19 @@ einspielen() {
 		stirb "archive incomplete (rc=$rc, marker or systemd missing); /mobian.neu stays, user data in /$ERHALT: repeat einspielen"
 	fi
 	if [ -d $K ]; then
-		cp -a $K/etc/ssh/ssh_host_* $N/etc/ssh/ 2>/dev/null
+		for f in $K/etc/ssh/ssh_host_*; do
+			[ -f $f ] || continue
+			cp -a $f $N/etc/ssh/ || halt "cannot copy the SSH host keys into the new system (disk full?); user data in /$ERHALT: repeat einspielen"
+		done
 		for p in $ERHALT_PFADE; do
 			if [ -d $K/$p ] && [ -d $N/$p ]; then cp -a $K/$p/. $N/$p/
 			elif [ -e $K/$p ]; then mkdir -p $N/${p%/*}; rm -rf $N/$p; cp -a $K/$p $N/$p
-			fi || { sync; umount $MP; abbilden ro; stirb "cannot copy /$p into the new system (disk full?); user data in /$ERHALT: repeat einspielen"; }
-		done
-		# last, as a repetition deletes /mobian.neu
-		for d in home root; do
-			[ -d $K/$d ] || continue
-			rm -rf $N/$d
-			mv $K/$d $N/$d || { sync; umount $MP; abbilden ro; stirb "cannot move /$d into the new system: sort out by hand (lisbon-super einhaengen)"; }
+			fi || halt "cannot copy /$p into the new system (disk full?); user data in /$ERHALT: repeat einspielen"
 		done
 	fi
-	mv $N $Z || { sync; umount $MP; abbilden ro; stirb "/mobian.neu is complete but cannot become /mobian: sort out by hand (lisbon-super einhaengen)"; }
 	sync
-	rm -rf $K
+	mv $N $R || halt "cannot rename /mobian.neu; user data in /$ERHALT: repeat einspielen"
+	umschalten
 	melde "installed: $(tr '\n' ' ' < $Z/etc/lisbon-rootfs), $(platz)"
 	fertig
 }
@@ -212,6 +249,7 @@ umzug() {
 	grep -q " $UDMP " /proc/mounts || mount -t ext4 -o ro,noload /dev/$UD $UDMP || stirb "cannot mount userdata read-only"
 	[ -f $UDMP/mobian/etc/lisbon-rootfs ] || { umount $UDMP; stirb "no /mobian on userdata"; }
 	rw_einhaengen
+	[ -e $MP/$ERHALT ] || [ -e $MP/mobian.old ] || [ -e $MP/mobian.ready ] && { umount $MP $UDMP; abbilden ro; stirb "an installation was interrupted in the area: finish it with lisbon-super einspielen"; }
 	[ -e $MP/mobian ] || [ -e $MP/mobian.neu ] && { umount $MP $UDMP; abbilden ro; stirb "the area holds /mobian already (replace: lisbon-super einspielen)"; }
 	braucht=$(du -sm $UDMP/mobian | cut -f1)
 	frei=$(df -m $MP | awk 'NR == 2 {print $4}')
