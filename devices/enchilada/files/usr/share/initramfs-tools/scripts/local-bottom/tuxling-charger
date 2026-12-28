@@ -1,9 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Charger mode: a charger was plugged into the switched-off phone and the bootloader started it for that
-# (androidboot.mode=charger). Shows the charging screen instead of starting the system:
+# Charger mode: a charger was plugged into the switched-off phone. Shows the charging screen instead of starting the
+# system:
 #   power key held for 2 s    go on starting the system
 #   charger unplugged         switch off
+# The bootloader says so with androidboot.mode=charger, but only if the charger is still there when it looks. After a
+# short contact it starts the system; the reason for the start (startupmode=pon1, usb_charger) still tells it then.
+# That reason outlives a warm reset, so it only counts if there was none: a crash always ends in the system.
 # Charging itself, its temperature limits and the charge limit are up to the kernel; the limit the user has set is
 # passed on here. Whatever fails, the system starts as usual. The mode is entered at most once per start and never
 # restarts the phone, so it cannot loop.
@@ -18,21 +21,43 @@ esac
 SCREEN=/usr/bin/tuxling-screen
 CHARGER=/sys/class/power_supply/pmi8998-charger
 SYS=$rootmnt
+LOG=/var/log/tuxling-charger.log
 TEST=
 MODE=
+PLUG=
+NORMAL=
 OFF=
 
 for w in $(cat /proc/cmdline); do
     case $w in
         androidboot.mode=charger) MODE=1 ;;
+        androidboot.mode=normal) NORMAL=1 ;;
+        androidboot.startupmode=pon1 | androidboot.startupmode=usb_charger) PLUG=1 ;;
         tuxling.charger_test=*) TEST=${w#*=} ;;
         tuxling.nocharger) OFF=1 ;;
     esac
 done
 case $TEST in *[!0-9]*) TEST= ;; esac
-[ -n "$MODE$TEST" ] || exit 0
 
 log() { echo "tuxling-charger: $*" > /dev/kmsg; }
+
+# WARM_RESET_REASON1 and 2 of the PM8998 (PON at 0x800), the registers the bootloader looks at too. Only two times
+# "nothing" is a yes; not readable is a no.
+no_warm_reset() {
+    d=/sys/kernel/debug
+    grep -q " $d " /proc/mounts || mount -t debugfs none $d 2>/dev/null
+    f=$d/regmap/0-00/registers
+    [ "$(dd if=$f bs=9 skip=$((0x8c2)) count=2 2>/dev/null | tr -d '\n')" = "08c2: 0008c3: 00" ]
+}
+if [ -z "$MODE" ] && [ -n "$PLUG" ] && [ -n "$NORMAL" ]; then
+    if no_warm_reset; then
+        log "started by a charger that was gone for the bootloader"
+        MODE=1
+    else
+        log "started by a charger, then reset: starting the system"
+    fi
+fi
+[ -n "$MODE$TEST" ] || exit 0
 
 if [ -n "$OFF" ] || [ -e "$SYS/etc/tuxling/no-charger-mode" ]; then
     log "switched off, starting the system"
@@ -93,14 +118,9 @@ if [ -n "$TEST" ]; then
     SLEEP=$!
 fi
 
-# The start picture holds the display
-if [ -x /usr/bin/plymouth ] && plymouth --ping 2>/dev/null; then
-    plymouth quit 2>/dev/null
-    PLYMOUTH=1
-fi
-
-why=$($SCREEN charge -l "$(language)" -w /run/tuxling-charger-continue 2> /run/tuxling-charger.log) || why=error
-while read -r l; do log "$l"; done < /run/tuxling-charger.log
+# The start picture must not draw any more; killed hard it leaves the text console alone
+killall -9 tuxling-screen 2>/dev/null
+why=$($SCREEN charge -l "$(language)" -w /run/tuxling-charger-continue 2> /dev/kmsg) || why=error
 log "end ($why)"
 [ -z "$SLEEP" ] || kill $SLEEP 2>/dev/null
 
@@ -109,19 +129,22 @@ if [ "$why" = unplugged ] && [ -z "$TEST" ]; then
     sleep 1
     if [ "$(cat $CHARGER/online 2>/dev/null)" = 0 ]; then
         log "switching off"
+        # the kernel log ends here, the last charge stays readable
+        if mount -o remount,rw "$SYS"; then
+            { date; dmesg | grep -E 'androidboot|tuxling|qcom-smbx' | grep -v AICL | tail -n 200; } > "$SYS$LOG"
+            mount -o remount,ro "$SYS"
+        fi 2>/dev/null
         umount "$SYS" 2>/dev/null
         sync
         busybox poweroff -f
         sleep 10
         log "still here, starting the system"
-        mountpoint -q "$SYS" || exec busybox reboot -f
+        grep -q " $SYS " /proc/mounts || exec busybox reboot -f
     fi
 fi
 
 # Stops the watchdog; systemd starts it again
 kill $WATCHDOG 2>/dev/null
 wait $WATCHDOG 2>/dev/null
-if [ -n "$PLYMOUTH" ] && [ -e /scripts/init-premount/plymouth ]; then
-    sh /scripts/init-premount/plymouth 2>/dev/null
-fi
+[ ! -x /scripts/init-top/tuxling-splash ] || /scripts/init-top/tuxling-splash
 exit 0
