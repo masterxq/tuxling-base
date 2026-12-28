@@ -1,0 +1,47 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Answers without a connection go back through the mobile network, also while the WLAN has the default route.
+#
+# When the phone changes from the mobile network to the WLAN, connections of the mobile network remain at the servers.
+# Whatever a server still sends arrives at the modem. The kernel answers "no such connection" (TCP reset), but through
+# the WLAN with the address of the mobile network, where it gets lost. The server then repeats the packet for minutes,
+# and every repetition wakes the sleeping phone.
+#
+# TCP packets for this phone from the mobile network get a mark; fwmark_reflect copies it to answers the kernel sends
+# without a socket, and marked packets use a table with a route through the mobile network. Connections of programs,
+# tunnels and forwarded packets (hotspot) never carry the mark and are routed as before.
+#
+# Called by NetworkManager-dispatcher: <interface> <event>, with DEVICE_IFACE = control port of the modem and
+# DEVICE_IP_IFACE = its network interface, which can be another one after every connection.
+N=1040	# mark, routing table and priority of the rule
+CHAIN=tuxling-mobile
+[ "${DEVICE_IFACE:-}" ] && [ "${DEVICE_IP_IFACE:-}" ] || exit 0
+dev=$DEVICE_IP_IFACE
+
+exec 9>/run/tuxling-mobile-replies.lock
+flock 9
+
+for v in 4 6; do
+	[ $v = 4 ] && tables=iptables || tables=ip6tables
+	case ${2:-} in
+	up)
+		[ "$(nmcli -g GENERAL.TYPE device show "$DEVICE_IFACE" 2>/dev/null)" = gsm ] || exit 0
+		echo 1 > /proc/sys/net/ipv$v/fwmark_reflect
+		ip -$v route replace default dev "$dev" table $N
+		ip -$v rule show priority $N | grep -q . || ip -$v rule add fwmark $N table $N priority $N
+		$tables -w -t mangle -N $CHAIN 2>/dev/null || $tables -w -t mangle -F $CHAIN
+		$tables -w -t mangle -A $CHAIN -i "$dev" -p tcp -j MARK --set-mark $N
+		$tables -w -t mangle -C INPUT -j $CHAIN 2>/dev/null || $tables -w -t mangle -I INPUT -j $CHAIN
+		;;
+	down)
+		# a new connection may already use another interface
+		$tables -w -t mangle -S $CHAIN 2>/dev/null | grep -q -- "-i $dev " || continue
+		ip -$v rule del priority $N 2>/dev/null
+		ip -$v route flush table $N 2>/dev/null
+		$tables -w -t mangle -D INPUT -j $CHAIN
+		$tables -w -t mangle -F $CHAIN
+		$tables -w -t mangle -X $CHAIN
+		;;
+	esac
+done
+exit 0

@@ -5,5 +5,7 @@ enable systemd-networkd.service
 enable systemd-resolved.service
 # enabled together with systemd-networkd; only slows the start down
 disable systemd-networkd-wait-online.service
+# scripts of NetworkManager (/usr/lib/NetworkManager/dispatcher.d), started on demand over D-Bus
+enable NetworkManager-dispatcher.service
 # everyday watcher (records faults of everyday use; off: systemctl disable --now tuxling-alltag-waechter)
 enable tuxling-alltag-waechter.service
