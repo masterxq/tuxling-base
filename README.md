@@ -8,7 +8,7 @@ OnePlus 6 ("enchilada").
 |---|---|
 | `tuxling-common` | configuration, services and scripts every phone uses: package sources, session, login, SSH, journal, appearance, USB network to the PC |
 | `tuxling-lisbon` | Moto G60s: start profiles and themes, sound, modem, GNSS, fingerprint, camera, sensors, kernel selection |
-| `tuxling-enchilada` | OnePlus 6: sound, sensors, SIM slot, firmware and charger mode in the initramfs |
+| `tuxling-enchilada` | OnePlus 6: sound, sensors, SIM slot, firmware, start picture and charger mode in the initramfs |
 
 The packages also carry the package selection of the system: `tuxling-common` depends on the packages of the common
 lists (`common/pakete/`), `tuxling-<device>` on `tuxling-common` of the same version and on the packages of its device.
