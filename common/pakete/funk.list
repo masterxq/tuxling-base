@@ -5,6 +5,8 @@ mobile-broadband-provider-info
 # every connection set-up): without it NetworkManager reports full connectivity for every default route. lull calls
 # apps that need the network in the window only after a passed check.
 network-manager-config-connectivity-debian
+# rules for packets left over from the mobile network (NetworkManager/dispatcher.d/no-wait.d/50-tuxling-mobile-replies)
+iptables
 # iw: /usr/lib/lisbon/wlan-schlaf asks for the wake-on-WLAN support of the WLAN device
 iw
 # location service; the device brings the source (lisbon: NMEA from lisbon-gnss.socket)
