@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Counts the start of a kernel on probation and falls back to the last good one after three failed starts:
 # tuxling-kernel-select --start, run in the mounted root file system. Without a kernel on probation nothing happens;
-# every error lets the start go on.
-case "${1:-}" in prereqs) echo mobile-root; exit 0 ;; esac
+# every error lets the start go on. After tuxling-charger: charging a switched-off phone is not a start.
+case "${1:-}" in prereqs) echo mobile-root tuxling-charger; exit 0 ;; esac
 M=${rootmnt:-/root}
 [ -f "$M/var/lib/tuxling/kernel/pending" ] && [ -x "$M/usr/sbin/tuxling-kernel-select" ] || exit 0
 
