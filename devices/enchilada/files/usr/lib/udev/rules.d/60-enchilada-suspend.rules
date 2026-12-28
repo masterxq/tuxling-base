@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Wake-up sources for PowerDevil (powerdevil of pocket-debs counts the event_count of devices with
+# POWERDEVIL_WAKEUP_TYPE). An alarm of the RTC wakes as a timer: the display stays off and the phone sleeps again soon.
+# The charger driver sets one to check the battery every minute while it charges in the sleep.
+SUBSYSTEM=="platform", ENV{OF_COMPATIBLE_0}=="qcom,pm8941-rtc", ENV{POWERDEVIL_WAKEUP_TYPE}="timer"
+# Plugging and unplugging the cable wakes as power supply: the display goes on.
+SUBSYSTEM=="platform", ENV{OF_COMPATIBLE_0}=="qcom,pmi8998-charger", ENV{POWERDEVIL_WAKEUP_TYPE}="powermanagement"
