@@ -1,0 +1,3 @@
+# Bluetooth wakes the phone through the RX line of its UART (a key on the headset, a paired device connecting or
+# disconnecting; the connections stay up in the sleep): wakes as network for PowerDevil, the display stays off.
+SUBSYSTEM=="platform", KERNEL=="898000.serial", ENV{POWERDEVIL_WAKEUP_TYPE}="network"
