@@ -2,3 +2,6 @@
 # VA-API driver for the video codec Venus (pocket-debs recipe qcom-va-driver); users e.g. Firefox, mpv, ffmpeg. VP9 and
 # encoding need the Venus fixes of the kernel branch op6/integration
 qcom-va-driver
+# Kernel: meta package of the newest kernel; the hooks of qcom-phone-utils make its boot image and write it to
+# boot_<slot>
+linux-image-tuxling-enchilada

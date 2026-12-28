@@ -1,0 +1,2 @@
+# enchilada: the root file system is the partition "linux" behind userdata, it grows to its size at the first start
+PARTLABEL=linux	/	ext4	defaults,x-systemd.growfs	0	1
