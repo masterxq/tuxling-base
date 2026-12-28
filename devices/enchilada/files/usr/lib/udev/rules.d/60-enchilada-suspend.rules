@@ -1,0 +1,12 @@
+# Wakeup sources for the system sleep and their kind for PowerDevil (POWERDEVIL_WAKEUP_TYPE, powerdevil of pocket-debs).
+ACTION=="remove", GOTO="enchilada_suspend_end"
+# Messages of the modem (call, SMS) wake the phone: IPC router channel of the modem, off by default in the kernel. Only
+# packets for a program (ModemManager) count, not those for drivers (ath10k: the WLAN firmware runs on the modem). The
+# switch appears when the driver is bound; the channel is a new device after every start of the modem. The display stays
+# off until the dialer switches it on for a call.
+SUBSYSTEM=="rpmsg", KERNEL=="4080000.remoteproc:glink-edge.IPCRTR.*", ENV{POWERDEVIL_WAKEUP_TYPE}="telephony"
+SUBSYSTEM=="rpmsg", KERNEL=="4080000.remoteproc:glink-edge.IPCRTR.*", ATTR{power/wakeup}=="disabled", ATTR{power/wakeup}="enabled"
+# Received mobile data (IPA) wake as network, the display stays off; the connection stays up in the sleep
+# (60-tuxling-wwan.conf).
+SUBSYSTEM=="platform", KERNEL=="1e40000.ipa", ENV{POWERDEVIL_WAKEUP_TYPE}="network"
+LABEL="enchilada_suspend_end"
