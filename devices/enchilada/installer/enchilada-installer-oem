@@ -292,7 +292,9 @@ einstellungen() {
 		echo "name=$name"
 	fi
 	if [ -n "$pin" ]; then
-		awk -F: -v OFS=: -v h="$h" -v t=$(($(date +%s) / 86400)) '$1 == "mobian" { $2 = h; $3 = t } { print }' $M/etc/shadow > $M/etc/shadow.neu \
+		# the date of the last change stays that of the image: the clock can stand at 1970 here, and 0 means "has to be
+		# changed at the next login", which stops the automatic login
+		awk -F: -v OFS=: -v h="$h" '$1 == "mobian" { $2 = h } { print }' $M/etc/shadow > $M/etc/shadow.neu \
 			&& grep -q '^mobian:\$6\$' $M/etc/shadow.neu && cat $M/etc/shadow.neu > $M/etc/shadow && rm -f $M/etc/shadow.neu || { rm -f $M/etc/shadow.neu; aushaengen; stirb "PIN not set"; }
 		echo "pin=set"
 	fi

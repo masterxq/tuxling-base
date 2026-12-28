@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# neustart-pflicht - reboots, also when a program blocks it at the moment (systemd-inhibit, mode block): asks again
+# for up to 10 minutes and reboots anyway afterwards. /run/tuxling-neustart keeps tuxling-installer-update from starting
+# (test on the PC: NEUSTART_MARKE, NEUSTART_PAUSE, systemctl from PATH).
+: > "${NEUSTART_MARKE:-/run/tuxling-neustart}"
+i=0
+while [ $i -lt 60 ]; do
+	systemctl reboot --check-inhibitors=yes && exit 0
+	i=$((i + 1))
+	sleep "${NEUSTART_PAUSE:-10}"
+done
+echo "neustart-pflicht: still blocked, rebooting anyway"
+systemctl reboot --check-inhibitors=no
