@@ -1,12 +1,12 @@
 # Files of the manufacturer for lisbon-keymaster.service: from the stock data, or once from the Android of the phone
-# (keymaster-files). Without them this unit does not fail; it tries again with every start and every update of this package.
+# (keymaster-files). Without them this unit does not fail. It looks for them again with every update of this package and every
+# start of the HAL, so it does not stay active.
 [Unit]
 Description=Files of the manufacturer for the Keymaster HAL
 RequiresMountsFor=/var/lib/lisbon-keymaster
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
 ExecStart=-/usr/lib/lisbon/keymaster-files
 TimeoutStartSec=120
 StateDirectory=lisbon-keymaster
