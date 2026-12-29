@@ -39,6 +39,7 @@ devices/<device>/package.sh what the package gets besides files/ (compiles the h
 devices/<device>/initramfs/ initramfs of the boot image (Moto G60s)
 devices/<device>/installer/ phone side of the installer image
 devices/<device>/anlegen/   files the image build creates once (not in the package)
+test/new-image.sh           what survives a new image, with the installer scripts of all phones in a container
 ```
 Configuration is shipped below `/usr`; files that programs only read in `/etc` are shipped in
 `/usr/share/tuxling/etc` and linked from `/etc` (`common/files/usr/lib/tuxling/etc-links`), so a file changed by the

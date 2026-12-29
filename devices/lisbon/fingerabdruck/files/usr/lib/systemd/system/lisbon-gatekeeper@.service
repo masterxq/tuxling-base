@@ -1,0 +1,43 @@
+# PINs in the TEE for keyhold: one process per connection (docs/fingerabdruck.md).
+[Unit]
+Description=Gatekeeper of the TEE for keyhold
+Requires=lisbon-fpc-tee.service
+After=lisbon-fpc-tee.service
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/system/bin/linker64 /lisbon/bin/lisbon-gatekeeper
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+SyslogLevel=debug
+LogLevelMax=notice
+Environment=LD_LIBRARY_PATH=/vendor/lib64:/system/lib64:/lisbon/lib
+Environment=LD_PRELOAD=/lisbon/lib/liblisbon-propshim.so
+# Runtime root as for the fingerprint
+RootDirectory=/usr/lib/lisbon/fingerabdruck/wurzel
+BindReadOnlyPaths=/run/lisbon-stock/fingerabdruck/system:/system /run/lisbon-stock/fingerabdruck/vendor:/vendor
+MountAPIVFS=yes
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+UMask=0077
+LimitCORE=0
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# A file the library insists on, in memory (lisbon-gatekeeper.c)
+RuntimeDirectory=lisbon-gatekeeper
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+BindPaths=/run/lisbon-gatekeeper:/mnt/vendor/persist/mcRegistry
+DeviceAllow=/dev/mobicore-user rw
+BindPaths=/dev/mobicore-user

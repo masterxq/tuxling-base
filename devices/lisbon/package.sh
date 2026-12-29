@@ -62,6 +62,17 @@ device_build() {
 	gcc $G -shared -Wl,--hash-style=both -Wl,-z,now -Wl,-z,defs -Wl,--no-as-needed "$W/gk.o" "$W/libc.so" "$W/libdl.so" \
 		-o "$W/lib/lisbon-fpc-gk.so"
 	readelf -d "$W/lib/lisbon-fpc-gk.so" | grep -q 'NEEDED.*\[libc.so\]' || { echo "ERROR: gatekeeper helper without libc.so" >&2; exit 1; }
+	# gatekeeper for keyhold: a program for the bionic linker, without a libc of its own
+	G="-O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -fPIE -mno-outline-atomics"
+	mkdir -p "$W/gatekeeper"
+	gcc $G -c "$S/lisbon-gatekeeper.c" -o "$W/gatekeeper/main.o"
+	und=$(nm -u "$W/gatekeeper/main.o" | awk '{print $NF}' | sort -u)
+	placeholders "$W/gatekeeper" gcc "$und" c dl
+	gcc -pie -nostdlib -Wl,--dynamic-linker=/system/bin/linker64 -Wl,--hash-style=both -Wl,-z,now -Wl,-z,defs \
+		-Wl,--build-id=none -Wl,-e,_start -Wl,--no-as-needed "$W/gatekeeper/main.o" "$W/gatekeeper/libc.so" \
+		"$W/gatekeeper/libdl.so" -o "$W/bin/lisbon-gatekeeper"
+	readelf -d "$W/bin/lisbon-gatekeeper" | grep -q 'NEEDED.*\[libc.so\]' || { echo "ERROR: gatekeeper without libc.so" >&2; exit 1; }
+	G="-O2 -Wall -Wextra -Werror -fPIC -nostdlib -fno-stack-protector"
 	# property replacement (no libc, system calls only)
 	gcc -shared -fPIC -nostdlib -ffreestanding -fno-builtin -fno-stack-protector -Os -Wall -Wextra -Werror \
 		-Wl,--hash-style=both -Wl,--build-id=none -Wl,-z,max-page-size=4096 \
@@ -69,7 +80,7 @@ device_build() {
 	# empty replacement for libion.so: the detection program names it but uses nothing of it
 	echo 'void lisbon_libion_ersatz(void) {}' > "$W/ion.c"
 	gcc $G -shared -Wl,-soname,libion.so "$W/ion.c" -o "$W/lib/libion.so"
-	strip "$W/bin/lisbon-fpc-bridge" "$W"/lib/*.so
+	strip "$W/bin/lisbon-fpc-bridge" "$W/bin/lisbon-gatekeeper" "$W"/lib/*.so
 
 	# Linux side of the fingerprint: rules next to pam_fprintd (PIN after the start, attempts, admin prompts) and the
 	# comparison of the finger list of fprintd with the templates of the sensor
@@ -108,17 +119,17 @@ device_package() {
 	# /etc/pam.d/kde-fingerprint becomes a link) from fingerabdruck/files; libfprint with the driver lisbonfpc is a
 	# package of its own. Runtime root with mount points (the units bind busybox from busybox-static), start
 	# scripts and the helper programs; the units bind the vendor parts read-only from the stock data
-	# (/run/lisbon-stock/fingerabdruck).
+	# (/run/lisbon-stock/fingerabdruck). The Gatekeeper and the Keymaster of keyhold (android-tee) run in the same root.
 	tree "$DE/fingerabdruck/files" "$K"
 	F=$K/usr/lib/lisbon/fingerabdruck/wurzel
 	for d in bin system vendor lisbon/bin lisbon/lib dev proc sys tmp var/tmp data mnt/vendor/persist run/lisbon-props \
-			run/lisbon-fpc; do
+			run/lisbon-fpc keymaster; do
 		install -d -m 755 "$F/$d"
 	done
 	install -m 644 "$DE/fingerabdruck/wurzel/lisbon/tee-start" "$DE/fingerabdruck/wurzel/lisbon/ident" \
-		"$DE/fingerabdruck/wurzel/lisbon/hal" "$F/lisbon/"
+		"$DE/fingerabdruck/wurzel/lisbon/hal" "$DE/fingerabdruck/wurzel/lisbon/keymaster" "$F/lisbon/"
 	: > "$F/bin/busybox"
-	install -m 755 "$B/fingerprint/bin/lisbon-fpc-bridge" "$F/lisbon/bin/"
+	install -m 755 "$B/fingerprint/bin/lisbon-fpc-bridge" "$B/fingerprint/bin/lisbon-gatekeeper" "$F/lisbon/bin/"
 	install -m 644 "$B/fingerprint"/lib/*.so "$F/lisbon/lib/"
 	# postinst enters the profiles lisbon-fingerabdruck-admin/-pin into common-auth with pam-auth-update
 	install -D -m 644 "$B/fingerprint/pam_lisbon_finger.so" "$K/usr/lib/aarch64-linux-gnu/security/pam_lisbon_finger.so"
