@@ -587,7 +587,8 @@ wechsel() (
 	fi
 	data_sim_notify_change
 	connected=
-	if [ -n "$data_profile" ] && { [ "$2" != automatisch ] || [ "$owner" != "$dat" ]; } &&
+	# data_sim_pending: NetworkManager does not connect by itself what the rules ended, and did not take it yet.
+	if [ -n "$data_profile" ] && { [ "$2" != automatisch ] || [ "$owner" != "$dat" ] || [ -n "$data_sim_pending" ]; } &&
 	   [ "$(LC_ALL=C nmcli -t radio wwan 2>/dev/null)" = enabled ]; then
 		# A physical swap cannot be undone. Only explicit switches roll back.
 		case "$dat" in 1) target=$icc1 ;; 2) target=$icc2 ;; esac
