@@ -1,0 +1,10 @@
+# Packages of the source tuxling that have to be at least this new, one per line with the version: tuxling-common depends on
+# them like this, so that parts that belong together arrive together or not at all.
+#
+# hooks for keyhold: the wallet asks it for its password, Wi-Fi passwords leave the wallet, the lock screen can ask for the
+# recovery code, the shell and the first setup show its pages, the settings have its page
+kwallet6 6.32.0-1+pd1
+plasma-nm 4:6.7.4-2+pd25
+plasma-mobile 6.7.4-2+pd58
+plasma-workspace 4:6.7.4-3+pd8
+kde-config-keyhold 4:6.7.4-3+pd8

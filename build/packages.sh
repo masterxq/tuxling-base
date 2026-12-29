@@ -18,6 +18,9 @@ ALL_WITHOUT=$(list "$S"/devices/*/ohne.list)
 SHARED=$(list "$CO"/pakete/*.list "$CO/pakete/oberflaeche/$UI.list" "$CO/pakete/tuxling/eigene.list")
 # common packages no device deselects -> tuxling-common; every other device brings the deselected ones itself
 C_DEPS=$(comm -23 <(echo "$SHARED") <(echo "$ALL_WITHOUT"))
+# packages that have to be at least this new: "<package> <version>" per line
+MINIMUM=$(sed -e 's/#.*//' "$CO/pakete/tuxling/mindestversionen.list" | awk 'NF == 2 { printf "%s (>= %s)\n", $1, $2 } NF && NF != 2 { exit 1 }')
+C_DEPS=$( { awk 'NR == FNR { minimum[$1]; next } !($1 in minimum)' <(echo "$MINIMUM") <(echo "$C_DEPS"); echo "$MINIMUM"; } | LC_ALL=C sort)
 
 # tree <source> <target>: files with mode 755 (executable in the repository) or 644, folders 755, links as links;
 # shell scripts are checked with sh -n or bash -n
