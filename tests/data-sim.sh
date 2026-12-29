@@ -7,6 +7,7 @@ export LC_ALL=C
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 DATA_SIM_STATE=$tmp/state/data-sim
+DATA_SIM_ENDED=$tmp/state/ended
 . "$(dirname "$0")/../common/files/usr/lib/tuxling/data-sim.sh"
 data_sim_notify() { echo notice >> "$tmp/notices"; }
 nmcli() {
@@ -22,7 +23,7 @@ nmcli() {
 	-g:connection.autoconnect) cat "$tmp/p/$6.auto" ;;
 	-g:connection.timestamp) cat "$tmp/p/$6.time" 2>/dev/null || echo 0 ;;
 	-w:10) [ "$3:$4" = c:down ] || return 1; sed -i "/^$6\$/d" "$tmp/active"; echo "down $6" >> "$tmp/links" ;;
-	-w:0) [ "$3:$4" = c:up ] || return 1; echo "$6" >> "$tmp/active"; echo "up $6" >> "$tmp/links" ;;
+	-w:0) [ "$3:$4" = c:up ] && [ "${broken:-}" != up ] || return 1; echo "$6" >> "$tmp/active"; echo "up $6" >> "$tmp/links" ;;
 	c:modify)
 		[ "${broken:-}" != "$4:$5" ] || return 1
 		echo "$4" >> "$tmp/writes"
@@ -163,6 +164,21 @@ new "profile of a missing card connected with the other card"
 cards 101 202; printf 'A\nwlan\n' > "$tmp/active"
 cards 303 202
 [ "$(cat "$tmp/active")" = wlan ] || fail "still connected"
+: > "$tmp/links"; cards - -; cards 303 202; [ ! -s "$tmp/links" ] || fail "connected without its card"
+cards 101 202
+[ "$(cat "$tmp/links")" = "up A" ] || fail "card back: not connected again"
+echo wlan > "$tmp/active"; : > "$tmp/links"; cards 101 202
+[ ! -s "$tmp/links" ] || fail "connected again what the user ended"
+new "data SIM cannot be connected again at once"
+echo A > "$tmp/active"; broken=up
+icc1=101 icc2=202 dev1=port1 dev2=port2; rc=0; data_sim_update 12 1 || rc=$?
+[ $rc = 3 ] && [ -s "$DATA_SIM_STATE" ] || fail "returned $rc"
+broken=; cards 101 202
+[ "$(cat "$tmp/active")" = A ] || fail "not connected by the next run"
+new "ended connection of a card that is not the data SIM any more"
+cards 101 202; echo A > "$tmp/active"; cards 303 202
+echo yes > "$tmp/p/B.auto"; : > "$tmp/links"
+cards 101 202; [ ! -s "$tmp/links" ] || fail "connected"
 
 new "remembered card forgotten: the default slot"
 cards 202 101; expect 2 A 0

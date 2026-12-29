@@ -20,6 +20,7 @@
 #   icc1 icc2                 ICCID of the card in the slot, empty without a card
 #   dev1 dev2                 device identifier of the modem object of the slot (gsm.device-id)
 #   DATA_SIM_STATE            state file (default below)
+#   DATA_SIM_ENDED            connections ended by the rules, until the next start (default below)
 # and calls either data_sim_update, or the steps one by one when it has work to do in between:
 #   data_sim_decide <slots> <default slot> keep|on [slot] [uuid]
 #                             <slots>: 12, 1, 2, 0 or unknown. keep: apply the rules; on: the user chose this slot (and
@@ -27,13 +28,15 @@
 #                             data_sim_forget=1 before the call: the remembered card does not count any more.
 #                             Returns 2 when the cards are not certain, 1 on errors.
 #   data_sim_unchanged        the profiles are still those of the decision
-#   data_sim_apply            write the profiles; returns 1 when they changed since the decision or on errors
+#   data_sim_apply            write the profiles; returns 1 when they changed since the decision or on errors. Sets
+#                             data_sim_pending=1 when NetworkManager did not take the connection of the data SIM yet
 #   data_sim_undo             take back what data_sim_apply wrote
 #   data_sim_save             remember the decision
 #   data_sim_notify_change    the notification, if the decision needs one
 # State (cards only as checksums): data_sim the chosen card, last the card in effect, off the cards without automatic
 # connection. When one of these connects by itself later, the user switched mobile data on for it.
 : "${DATA_SIM_STATE:=/var/lib/tuxling/data-sim}"
+: "${DATA_SIM_ENDED:=/run/tuxling/data-sim-ended}"
 
 data_sim_error() { echo "data-sim: ERROR: $*" >&2; }
 data_sim_hash() {
@@ -228,27 +231,41 @@ EOT
 # Switching off the automatic connection does not end a running one, and with one data path the card of the data SIM
 # cannot connect as long as the other one is.
 data_sim_disconnect() {
+	data_sim_pending= ds_ended=$(cat "$DATA_SIM_ENDED" 2>/dev/null) || ds_ended=
 	ds_active=$(LC_ALL=C nmcli -t -f UUID,TYPE c show --active) || return 0
 	# The card of these is not inserted: they run with the other one.
 	for ds_u in $ds_missing; do
-		case "$ds_active" in *"$ds_u:gsm"*) ;; *) continue ;; esac
-		nmcli -w 10 c down uuid "$ds_u" >/dev/null 2>&1 || data_sim_error "connection of a missing card not ended"
+		case "$ds_active" in *"$ds_u:gsm"*) data_sim_end "$ds_u" ;; esac
 	done
-	ds_again=
 	while read -r ds_u ds_s ds_bind ds_ac; do
 		[ -n "$ds_u" ] || continue
 		case "$ds_active" in *"$ds_u:gsm"*) ;; *) continue ;; esac
-		if [ "$ds_s" = "$data_slot" ] && [ "$data_action" != off ]; then
-			# bound to another slot just now: may run there
-			[ "$ds_bind" != ok ] || continue
-			ds_again=$ds_u
-		fi
-		nmcli -w 10 c down uuid "$ds_u" >/dev/null 2>&1 || data_sim_error "connection of slot $ds_s not ended"
+		# The one of the data SIM stays, unless it was bound to another slot just now: it may run there.
+		[ "$ds_s" != "$data_slot" ] || [ "$data_action" = off ] || [ "$ds_bind" != ok ] || continue
+		data_sim_end "$ds_u"
 	done <<EOT
 $ds_profiles
 EOT
-	# NetworkManager does not reconnect by itself what was ended on request.
-	[ -z "$ds_again" ] || nmcli -w 0 c up uuid "$ds_again" >/dev/null 2>&1 || data_sim_error "data SIM not connected again"
+	data_sim_reconnect
+}
+data_sim_end() {
+	nmcli -w 10 c down uuid "$1" >/dev/null 2>&1 || { data_sim_error "connection $1 not ended"; return 0; }
+	case " $ds_ended " in *" $1 "*) ;; *) ds_ended="${ds_ended:+$ds_ended }$1" ;; esac
+}
+# NetworkManager does not connect a profile by itself any more once it was ended on request, also with a new modem
+# object, until somebody asks for it. So the rules ask for what they ended when its card is the data SIM.
+data_sim_reconnect() {
+	[ -n "$ds_ended" ] || return 0
+	ds_active=$(LC_ALL=C nmcli -t -f UUID,TYPE c show --active) || return 0
+	ds_left=
+	for ds_u in $ds_ended; do
+		case " $ds_missing " in *" $ds_u "*) ds_left="${ds_left:+$ds_left }$ds_u"; continue ;; esac
+		[ "$ds_u" = "$data_profile" ] || continue
+		case "$ds_active" in *"$ds_u:gsm"*) continue ;; esac
+		nmcli -w 0 c up uuid "$ds_u" >/dev/null 2>&1 || data_sim_pending=1 ds_left="${ds_left:+$ds_left }$ds_u"
+	done
+	mkdir -p "$(dirname "$DATA_SIM_ENDED")" && printf '%s\n' "$ds_left" > "$DATA_SIM_ENDED" ||
+		data_sim_error "ended connections not remembered"
 }
 
 data_sim_undo() {
@@ -308,7 +325,8 @@ data_sim_notify_change() {
 	data_sim_notify "Default SIM for mobile data changed" "The previous data card is missing. Mobile data is off."
 }
 
-# data_sim_update <slots> [default slot]: the whole run, for devices that need nothing in between
+# data_sim_update <slots> [default slot]: the whole run, for devices that need nothing in between. Returns 3 when all is
+# written but the data SIM has to be connected by another call.
 data_sim_update() {
 	data_sim_decide "$1" "${2:-1}" keep || return $?
 	if ! data_sim_apply || ! data_sim_save; then
@@ -317,4 +335,5 @@ data_sim_update() {
 	fi
 	data_sim_done
 	data_sim_notify_change
+	[ -z "$data_sim_pending" ] || return 3
 }
