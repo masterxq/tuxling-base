@@ -105,7 +105,7 @@ device uses (package sources, session, login, SSH, journal, appearance, USB
 network to the PC). Depends on the packages of the common package lists." \
 "Provides: mobile-usb-networking
 Conflicts: mobile-usb-networking
-Replaces: mobile-usb-networking"
+Replaces: mobile-usb-networking, tuxling-lisbon (<< $VERSION), tuxling-enchilada (<< $VERSION)"
 
 # ---- tuxling-fingerprint ----
 # for phones with a fingerprint sensor: a package of its own, as it has compiled parts and changes the login. Its files were
