@@ -45,7 +45,7 @@ ERHALT=lisbon-erhalt
 # are added separately.
 ERHALT_PFADE="etc/machine-id etc/hostname etc/lisbon/profil etc/lisbon/modem-sim etc/NetworkManager/system-connections
 	etc/libcamera/ipa/mtkisp50 var/lib/NetworkManager/NetworkManager.state var/lib/systemd/rfkill var/lib/bluetooth
-	var/lib/fprint var/lib/lisbon-fpc var/lib/vigil etc/keyhold var/lib/keyhold"
+	var/lib/fprint var/lib/lisbon-fpc var/lib/lisbon-keymaster var/lib/vigil etc/keyhold var/lib/keyhold"
 melde() { echo "lisbon-super: $*"; echo "LISBON-ML lisbon-super $*" > /dev/kmsg 2>/dev/null; echo "LISBON-ML lisbon-super $*" >> /tmp/init.log 2>/dev/null; }
 stirb() { melde "ERROR: $*"; exit 1; }
 find_part() {

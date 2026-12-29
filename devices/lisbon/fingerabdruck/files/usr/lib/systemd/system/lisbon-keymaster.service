@@ -2,10 +2,11 @@
 # keyhold-android-tee.service, which is the service manager of /dev/vndbinder and starts it.
 [Unit]
 Description=Keymaster HAL for keyhold
-ConditionPathExists=/run/lisbon-stock/fingerabdruck/keymaster/bin/hw/android.hardware.keymaster@4.1-service.trustonic
+ConditionPathExists=/run/lisbon-keymaster-files/files/bin/hw/android.hardware.keymaster@4.1-service.trustonic
 Requires=lisbon-fpc-tee.service
 BindsTo=keyhold-android-tee.service
-After=lisbon-fpc-tee.service keyhold-android-tee.service
+Wants=lisbon-keymaster-files.service
+After=lisbon-fpc-tee.service keyhold-android-tee.service lisbon-keymaster-files.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -18,10 +19,10 @@ RestartMaxDelaySec=10
 # the HAL logs every call; only what this package says itself is worth keeping
 SyslogLevel=debug
 LogLevelMax=notice
-# Runtime root as for the fingerprint, and the Keymaster files of the stock data. No state.
+# Runtime root as for the fingerprint, and what lisbon-keymaster-files.service found. No state.
 RootDirectory=/usr/lib/lisbon/fingerabdruck/wurzel
 BindReadOnlyPaths=/run/lisbon-stock/fingerabdruck/system:/system /run/lisbon-stock/fingerabdruck/vendor:/vendor /usr/bin/busybox:/bin/busybox
-BindReadOnlyPaths=/run/lisbon-stock/fingerabdruck/keymaster:/keymaster
+BindReadOnlyPaths=/run/lisbon-keymaster-files/files:/keymaster
 MountAPIVFS=yes
 PrivateDevices=yes
 PrivateTmp=yes

@@ -40,7 +40,7 @@ disk() { umount $M 2>/dev/null || true; mount -t tmpfs -o size=$1 t $M; }
 # old <folder> <MiB in the store>
 old() {
 	mkdir -p "$1/usr/lib/systemd" "$1/etc/ssh" "$1/etc/keyhold/conf.d" "$1/home/user" "$1/root" "$1/var/lib/keyhold/accounts" \
-		"$1/var/lib/lisbon-fpc/data/vendor" "$1/var/lib/bluetooth/adapter"
+		"$1/var/lib/lisbon-fpc/data/vendor" "$1/var/lib/lisbon-keymaster/files" "$1/var/lib/bluetooth/adapter"
 	echo host > "$1/etc/ssh/ssh_host_ed25519_key"; chmod 600 "$1/etc/ssh/ssh_host_ed25519_key"
 	echo 0123 > "$1/etc/machine-id"; echo root > "$1/root/file"; echo paired > "$1/var/lib/bluetooth/adapter/info"
 	echo old > "$1/etc/lisbon-rootfs"; echo old > "$1/etc/os-release"; echo old > "$1/usr/lib/systemd/systemd"
@@ -51,6 +51,7 @@ old() {
 	head -c "$2" /dev/urandom > "$1/var/lib/keyhold/1000.1798000000.json"
 	: > "$1/var/lib/keyhold/accounts/1000"
 	chmod 600 "$1"/var/lib/keyhold/*.json; chmod 711 "$1/var/lib/keyhold"; chmod 755 "$1/var/lib/keyhold/accounts"
+	echo file > "$1/var/lib/lisbon-keymaster/files/file"
 	echo attempts > "$1/var/lib/lisbon-fpc/data/vendor/store"; chown -R 1234:1235 "$1/var/lib/lisbon-fpc/data"
 	chmod 700 "$1/var/lib/lisbon-fpc"
 }
@@ -87,7 +88,7 @@ for image in without with; do
 	name="lisbon, image $image keyhold"
 	disk 64m; cp -a $W/old $M/mobian
 	check lisbon $W/$image.tar.gz
-	kept $W/old $M/mobian var/lib/lisbon-fpc
+	kept $W/old $M/mobian "var/lib/lisbon-fpc var/lib/lisbon-keymaster"
 	check test "$(ls $M)" = mobian
 	name="enchilada, image $image keyhold"
 	disk 64m; cp -a $W/old/. $M/
@@ -111,7 +112,7 @@ tree $W/full/var/lib/keyhold > $W/a; tree $M/lisbon-erhalt/var/lib/keyhold > $W/
 check test -f $M/lisbon-erhalt/home/user/wallet
 mount -o remount,size=64m $M
 check lisbon $W/big.tar.gz
-kept $W/full $M/mobian var/lib/lisbon-fpc
+kept $W/full $M/mobian "var/lib/lisbon-fpc var/lib/lisbon-keymaster"
 check test "$(ls $M)" = mobian
 
 name="enchilada, disk full"
@@ -128,7 +129,7 @@ tree $M > $W/after; check cmp $W/before $W/after
 disk 64m; cp -a $W/old $M/mobian
 check eval '! lisbon $W/half.tar.gz'
 check lisbon $W/without.tar.gz
-kept $W/old $M/mobian var/lib/lisbon-fpc
+kept $W/old $M/mobian "var/lib/lisbon-fpc var/lib/lisbon-keymaster"
 
 name="no old system"
 disk 64m; check lisbon $W/with.tar.gz; check test ! -e $M/mobian/var/lib/keyhold/1000.json
@@ -182,7 +183,7 @@ head -c 10000 $W/small.tar.gz > $W/half.tar.gz
 image=without
 disk 64m
 for script in lisbon enchilada; do
-	root=$M; more=; [ $script = enchilada ] || { root=$M/mobian; more=var/lib/lisbon-fpc; }
+	root=$M; more=; [ $script = enchilada ] || { root=$M/mobian; more="var/lib/lisbon-fpc var/lib/lisbon-keymaster"; }
 	start; name="$script, no cut"
 	check cut $script 0 before $W/small.tar.gz
 	steps=$(cat $W/count); red=0; gone=0
