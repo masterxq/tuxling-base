@@ -30,6 +30,8 @@ jobs:
           bash -n build.sh
           bash -n build/packages.sh
           for f in devices/*/package.sh; do bash -n "$f"; done
+      - name: Rules for the data SIM
+        run: tests/data-sim.sh
       - name: Build
         id: build
         run: |
