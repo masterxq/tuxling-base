@@ -1,0 +1,11 @@
+# PINs in the TEE for keyhold (lisbon-gatekeeper, docs/fingerabdruck.md)
+[Unit]
+Description=Gatekeeper of the TEE for keyhold
+ConditionPathExists=/usr/lib/lisbon/fingerabdruck/wurzel/lisbon/bin/lisbon-gatekeeper
+
+[Socket]
+ListenSequentialPacket=/run/lisbon-gatekeeper.sock
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+TriggerLimitIntervalSec=0

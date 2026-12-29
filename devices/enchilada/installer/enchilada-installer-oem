@@ -211,6 +211,11 @@ inhalt() {
 			else
 				echo "rootfs.version=empty"
 			fi
+			# keyhold is set up for the user of the image (1000) and its store survives an installation (ERHALT_PFADE of
+			# enchilada-einspielen, also from an interrupted one): the PIN stays the one of the phone
+			for d in "$MP" "$MP/tuxling-ready" "$MP/tuxling-moving"; do
+				[ ! -e "$d/var/lib/keyhold/accounts/1000" ] || { echo "rootfs.keyhold=yes"; break; }
+			done
 			echo "rootfs.kernel=$(ls "$MP/usr/lib/modules" 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
 			df -k "$MP" | awk 'NR == 2 {print "rootfs.bytes=" $2 * 1024; print "rootfs.used=" $3 * 1024}'
 			aushaengen

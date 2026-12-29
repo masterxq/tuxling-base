@@ -1,0 +1,36 @@
+# Files of the manufacturer for lisbon-keymaster.service: from the stock data, or once from the Android of the phone
+# (keymaster-files). Without them this unit does not fail. It looks for them again with every update of this package and every
+# start of the HAL, so it does not stay active.
+[Unit]
+Description=Files of the manufacturer for the Keymaster HAL
+RequiresMountsFor=/var/lib/lisbon-keymaster
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/lib/lisbon/keymaster-files
+TimeoutStartSec=120
+StateDirectory=lisbon-keymaster
+RuntimeDirectory=lisbon-keymaster-files
+RuntimeDirectoryPreserve=yes
+# partitions are read, never written, and what is in them is not trusted
+DevicePolicy=closed
+DeviceAllow=block-* r
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE
+MemoryMax=600M
+UMask=0022
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
