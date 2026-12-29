@@ -5,6 +5,11 @@
 [Match]
 Name=usb0 rndis0
 
+# The way to the PC is not the way to the internet. As the only network of systemd-networkd it would otherwise decide
+# alone whether the phone is online, and without a cable systemd-timesyncd would never ask a time server.
+[Link]
+RequiredForOnline=no
+
 [Network]
 DHCPServer=yes
 ConfigureWithoutCarrier=yes

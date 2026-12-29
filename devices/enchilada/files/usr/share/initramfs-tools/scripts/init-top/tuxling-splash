@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Start picture, as early as possible: the display driver is built in, and from its start on the display is black. The
+# picture stays until the session draws. Off with nosplash on the kernel command line.
+PREREQ=""
+case $1 in
+    prereqs) echo "$PREREQ"; exit 0;;
+esac
+
+for w in $(cat /proc/cmdline); do
+    [ "$w" != nosplash ] || exit 0
+done
+[ -c /dev/fb0 ] || exit 0
+/usr/bin/tuxling-screen splash < /dev/null > /dev/null 2> /dev/kmsg &
+exit 0

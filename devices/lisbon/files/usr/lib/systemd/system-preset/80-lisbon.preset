@@ -6,7 +6,6 @@ enable lisbon-bootok.service
 enable lisbon-markboot.service
 enable lisbon-erststart.service
 enable tuxling-installer-update.service
-enable systemd-timesyncd.service
 enable ssh.service
 # units of the themes: not enabled for good, the theme target pulls them (lisbon-profil-generator)
 disable plasmalogin.service
