@@ -14,6 +14,7 @@
 #   oem dtbo-leeren                    dtbo_<s> to zeros, only if it is not empty already
 #   oem gpt <userdata-bytes>           userdata + partition linux (enchilada-gpt), the kernel reads the table anew
 #   oem dateisystem                    new ext4 in the partition linux (everything in it is lost)
+#   oem android-daten                  new ext4 in an erased userdata (Android does not create it), else unchanged
 #   oem einstellungen                  key=value file from the download into the root file system
 #   oem protokoll                      log of this start for "fastboot get_staged"
 #   strom-pruefen|strom-ziel <art> <bytes>        stream targets: rootfs (tar.gz), test
@@ -201,6 +202,7 @@ inhalt() {
 	echo "device.project=$(abl_wert androidboot.project_name)"
 	echo "installer=$(getvar installer-version)"
 	enchilada-gpt zeigen 2>/dev/null | sed 's/^/gpt./'
+	echo "android.data=$(android_daten_stand)"
 	if d=$(linux_dev); then
 		echo "rootfs.partition=${d##*/}"
 		if einhaengen ro; then
@@ -271,6 +273,33 @@ dateisystem() {
 	blockdev --flushbufs "$d"; blockdev --setro "$d"; lu_ro "$d"
 	[ $rc = 0 ] || stirb "mke2fs rc=$rc"
 	echo "dateisystem: ext4 $LABEL on ${d##*/}"
+}
+
+# ---- storage of Android (partition userdata) ----------------------------------------------------------------------
+# ext4, empty (erased: only zeros at the start), other
+android_daten_stand() {
+	d=$(find_part userdata) || { echo missing; return; }
+	if [ "$(od -An -tx2 -j1080 -N2 "$DEV/$d" | tr -d ' ')" = ef53 ]; then echo ext4
+	elif [ -z "$(head -c 16777216 "$DEV/$d" | tr -d '\0' | head -c 1)" ]; then echo empty
+	else echo other; fi
+}
+
+# OxygenOS mounts userdata without "formattable" in its fstab: with an erased userdata Android does not start. The
+# features are those of the mke2fs.conf in the recovery of OxygenOS 11; its kernel does not know the newer defaults of
+# mke2fs. Only an erased userdata is written.
+android_daten() {
+	st=$(android_daten_stand)
+	[ "$st" = empty ] || { echo "android-daten: userdata is $st, nothing written"; return 0; }
+	d=$(find_part userdata)
+	schreibbar_pruefen "$d"
+	blockdev --setrw "$DEV/$d" && lu_rw "$d" || stirb "write protection cannot be lifted"
+	mke2fs -q -F -t ext4 -b 4096 -I 256 -i 16384 -m 1 \
+		-O none,has_journal,ext_attr,dir_index,filetype,extent,sparse_super,large_file,huge_file,uninit_bg,dir_nlink,extra_isize \
+		"$DEV/$d"; rc=$?
+	sync; blockdev --flushbufs "$DEV/$d"; blockdev --setro "$DEV/$d"; lu_ro "$d"
+	[ $rc = 0 ] || stirb "userdata: mke2fs rc=$rc"
+	[ "$(android_daten_stand)" = ext4 ] || stirb "userdata: no ext4 after the write"
+	echo "android-daten: ext4 on $d"
 }
 
 # ---- settings ------------------------------------------------------------------------------------------------------
@@ -394,6 +423,7 @@ case "${1:-}" in
 			dtbo-leeren) dtbo_leeren ;;
 			gpt) gpt "${2:-}" ;;
 			dateisystem) dateisystem ;;
+			android-daten) android_daten ;;
 			einstellungen) einstellungen ;;
 			protokoll) protokoll ;;
 			*) stirb "oem ${1:-}: unknown" ;;
