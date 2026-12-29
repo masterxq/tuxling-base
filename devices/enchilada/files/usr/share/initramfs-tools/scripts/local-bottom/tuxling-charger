@@ -6,7 +6,8 @@
 #   charger unplugged         switch off
 # The bootloader says so with androidboot.mode=charger, but only if the charger is still there when it looks. After a
 # short contact it starts the system; the reason for the start (startupmode=pon1, usb_charger) still tells it then.
-# That reason outlives a warm reset, so it only counts if there was none: a crash always ends in the system.
+# With a cable in, that reason is there after a reset as well and hides it, so it only counts if there was no reset: a
+# crash always ends in the system.
 # Charging itself, its temperature limits and the charge limit are up to the kernel; the limit the user has set is
 # passed on here. Whatever fails, the system starts as usual. The mode is entered at most once per start and never
 # restarts the phone, so it cannot loop.
@@ -41,16 +42,18 @@ case $TEST in *[!0-9]*) TEST= ;; esac
 
 log() { echo "tuxling-charger: $*" > /dev/kmsg; }
 
-# WARM_RESET_REASON1 and 2 of the PM8998 (PON at 0x800), the registers the bootloader looks at too. Only two times
-# "nothing" is a yes; not readable is a no.
-no_warm_reset() {
+# The PON of the PM8998 at 0x800, the registers the bootloader looks at too: PON_REASON1 (0x8c0) without HARD_RESET
+# (bit 0), nothing in WARM_RESET_REASON1 and 2 (0x8c2, 0x8c3). Not readable is a no.
+no_reset() {
     d=/sys/kernel/debug
     grep -q " $d " /proc/mounts || mount -t debugfs none $d 2>/dev/null
-    f=$d/regmap/0-00/registers
-    [ "$(dd if=$f bs=9 skip=$((0x8c2)) count=2 2>/dev/null | tr -d '\n')" = "08c2: 0008c3: 00" ]
+    case $(dd if=$d/regmap/0-00/registers bs=9 skip=$((0x8c0)) count=4 2>/dev/null | tr -d '\n') in
+        "08c0: "[0-9a-f][02468ace]"08c1: "??"08c2: 0008c3: 00") return 0 ;;
+    esac
+    return 1
 }
 if [ -z "$MODE" ] && [ -n "$PLUG" ] && [ -n "$NORMAL" ]; then
-    if no_warm_reset; then
+    if no_reset; then
         log "started by a charger that was gone for the bootloader"
         MODE=1
     else
