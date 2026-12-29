@@ -1,0 +1,6 @@
+# Charge limit offered by UPower (start, end in %). The entry for every device in
+# 60-upower-battery.hwdb needs a DMI modalias, which these phones do not have.
+# Off until the user enables it. The names are those of the Moto G60s and the OnePlus 6.
+battery:battery:*:*
+battery:bq27411-0:*:*
+ CHARGE_LIMIT=75,80
