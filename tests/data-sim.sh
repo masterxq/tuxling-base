@@ -21,7 +21,8 @@ nmcli() {
 	-g:gsm.device-id) cat "$tmp/p/$6.dev" ;;
 	-g:connection.autoconnect) cat "$tmp/p/$6.auto" ;;
 	-g:connection.timestamp) cat "$tmp/p/$6.time" 2>/dev/null || echo 0 ;;
-	-w:10) [ "$3:$4" = c:down ] || return 1; sed -i "/^$6\$/d" "$tmp/active" ;;
+	-w:10) [ "$3:$4" = c:down ] || return 1; sed -i "/^$6\$/d" "$tmp/active"; echo "down $6" >> "$tmp/links" ;;
+	-w:0) [ "$3:$4" = c:up ] || return 1; echo "$6" >> "$tmp/active"; echo "up $6" >> "$tmp/links" ;;
 	c:modify)
 		[ "${broken:-}" != "$4:$5" ] || return 1
 		echo "$4" >> "$tmp/writes"
@@ -38,7 +39,7 @@ fail() { echo "FAILED: $case: $*" >&2; exit 1; }
 profile() { echo "$2" > "$tmp/p/$1.sim"; echo "$3" > "$tmp/p/$1.auto"; echo "${4:-}" > "$tmp/p/$1.dev"; }
 new() {
 	case=$1
-	rm -rf "$tmp/p" "$tmp/state"; mkdir "$tmp/p"; : > "$tmp/active"; : > "$tmp/notices"; : > "$tmp/writes"
+	rm -rf "$tmp/p" "$tmp/state"; mkdir "$tmp/p"; : > "$tmp/active"; : > "$tmp/notices"; : > "$tmp/writes"; : > "$tmp/links"
 	data_sim_forget= broken=
 	profile A 101 yes; profile B 202 no; profile U '' no port1
 }
@@ -150,6 +151,18 @@ new "the data SIM stays connected"
 cards 101 202; printf 'A\nwlan\n' > "$tmp/active"
 cards 101 202
 [ "$(wc -l < "$tmp/active")" = 2 ] || fail "disconnected"
+
+new "data SIM connected in the wrong slot before the rules ran"
+echo A > "$tmp/active"
+cards 101 202
+[ "$(tr '\n' ' ' < "$tmp/links")" = "down A up A " ] || fail "not connected again"
+: > "$tmp/links"; cards 101 202; [ ! -s "$tmp/links" ] || fail "connected again without need"
+cards 202 101
+[ "$(tr '\n' ' ' < "$tmp/links")" = "down A up A " ] || fail "not connected again after changing places"
+new "profile of a missing card connected with the other card"
+cards 101 202; printf 'A\nwlan\n' > "$tmp/active"
+cards 303 202
+[ "$(cat "$tmp/active")" = wlan ] || fail "still connected"
 
 new "remembered card forgotten: the default slot"
 cards 202 101; expect 2 A 0

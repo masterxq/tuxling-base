@@ -13,6 +13,7 @@
 #   - Profiles of a missing card and profiles without a card (gsm.sim-id) are not touched.
 #   - The profile of an inserted card is bound to its slot (gsm.device-id) and follows the card to the other slot.
 #     Without that NetworkManager tries it on the modem object of the other card as long as it does not know the SIMs.
+#     A connection that came up there before the rules ran is ended; the one of the data SIM starts again in its slot.
 #   - While it is not certain which cards are inserted, nothing is decided, written or notified.
 #
 # The caller holds a lock over a whole run, sets
@@ -49,7 +50,7 @@ data_sim_slot_of() {
 # automatic connection in ds_auto_slots, cards with automatic connection, inserted or not, in ds_auto_ids.
 # Only an ICCID identifies a card. A device ID describes its slot and never assigns a profile to a card.
 data_sim_read() {
-	ds_profiles= ds_auto_slots= ds_auto_ids=
+	ds_profiles= ds_auto_slots= ds_auto_ids= ds_missing=
 	ds_list=$(LC_ALL=C nmcli -t -f UUID,TYPE c show) || return 1
 	# NetworkManager can reorder connections between two reads.
 	ds_list=$(printf '%s\n' "$ds_list" | LC_ALL=C sort) || return 1
@@ -66,7 +67,7 @@ data_sim_read() {
 		case "$ds_sim" in
 		"$icc1") ds_s=1 ds_dev=$dev1 ;;
 		"$icc2") ds_s=2 ds_dev=$dev2 ;;
-		*) continue ;;
+		*) ds_missing="$ds_missing $ds_u"; continue ;;
 		esac
 		[ "$ds_ac" = no ] || ds_auto_slots=$ds_auto_slots$ds_s
 		ds_di=$(LC_ALL=C nmcli -g gsm.device-id c show uuid "$ds_u") || return 1
@@ -228,14 +229,26 @@ EOT
 # cannot connect as long as the other one is.
 data_sim_disconnect() {
 	ds_active=$(LC_ALL=C nmcli -t -f UUID,TYPE c show --active) || return 0
+	# The card of these is not inserted: they run with the other one.
+	for ds_u in $ds_missing; do
+		case "$ds_active" in *"$ds_u:gsm"*) ;; *) continue ;; esac
+		nmcli -w 10 c down uuid "$ds_u" >/dev/null 2>&1 || data_sim_error "connection of a missing card not ended"
+	done
+	ds_again=
 	while read -r ds_u ds_s ds_bind ds_ac; do
 		[ -n "$ds_u" ] || continue
-		[ "$ds_s" != "$data_slot" ] || [ "$data_action" = off ] || continue
 		case "$ds_active" in *"$ds_u:gsm"*) ;; *) continue ;; esac
+		if [ "$ds_s" = "$data_slot" ] && [ "$data_action" != off ]; then
+			# bound to another slot just now: may run there
+			[ "$ds_bind" != ok ] || continue
+			ds_again=$ds_u
+		fi
 		nmcli -w 10 c down uuid "$ds_u" >/dev/null 2>&1 || data_sim_error "connection of slot $ds_s not ended"
 	done <<EOT
 $ds_profiles
 EOT
+	# NetworkManager does not reconnect by itself what was ended on request.
+	[ -z "$ds_again" ] || nmcli -w 0 c up uuid "$ds_again" >/dev/null 2>&1 || data_sim_error "data SIM not connected again"
 }
 
 data_sim_undo() {
