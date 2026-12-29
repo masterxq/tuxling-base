@@ -1,0 +1,6 @@
+Name: Fingerprint: record the PIN entry at the lock screen
+Default: yes
+Priority: 0
+Auth-Type: Additional
+Auth:
+	optional	pam_tuxling_finger.so pin

@@ -7,6 +7,7 @@ OnePlus 6 ("enchilada").
 | Package | Content |
 |---|---|
 | `tuxling-common` | configuration, services and scripts every phone uses: package sources, session, login, SSH, journal, appearance, USB network to the PC |
+| `tuxling-fingerprint` | phones with a fingerprint sensor: PAM rules of lock screen and administrator prompts, comparison of the finger lists |
 | `tuxling-lisbon` | Moto G60s: start profiles and themes, sound, modem, GNSS, fingerprint, camera, sensors, kernel selection |
 | `tuxling-enchilada` | OnePlus 6: sound, sensors, SIM slot, firmware, start picture and charger mode in the initramfs |
 
@@ -31,6 +32,7 @@ common/files/               files of tuxling-common, paths as on the phone
 common/aussehen/            wallpapers, splash screen and the generator of the pictures
 common/paket/               package scripts of tuxling-common
 common/pakete/              package lists (dependencies of tuxling-common)
+common/fingerprint/         sources, files, dependencies and package scripts of tuxling-fingerprint
 common/suite.conf           Debian suite the system is built from
 devices/<device>/files/     files of tuxling-<device>
 devices/<device>/paket/     package scripts of tuxling-<device>

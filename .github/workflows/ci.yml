@@ -1,4 +1,4 @@
-# Builds the packages of every commit (tuxling-common and one tuxling-<device> per phone, ./build.sh) on an arm64
+# Builds the packages of every commit (tuxling-common, tuxling-fingerprint and one tuxling-<device> per phone, ./build.sh) on an arm64
 # runner and checks them: all packages carry the version of the commit and each device package depends on exactly
 # that version of tuxling-common. A push to main then publishes all packages of the run in one step to the APT
 # registry codeberg.org/tuxling (reusable workflow registry of pocket-debs: upload, check of the signed index,
@@ -42,13 +42,14 @@ jobs:
           v=$(cat VERSION)
           sha256sum -c SHA256SUMS
           [ -f "tuxling-common_${v}_all.deb" ]
+          dpkg-deb -f tuxling-fingerprint_"${v}"_*.deb Depends | grep -qF "tuxling-common (= $v)"
           for d in ../devices/*/; do
             d=$(basename "$d")
             p=$(ls "tuxling-${d}_${v}"_*.deb)
             dpkg-deb -f "$p" Depends | grep -qF "tuxling-common (= $v)"
             [ "$(dpkg-deb -f "$p" Protected)" = yes ]
           done
-          [ "$(ls ./*.deb | wc -l)" = "$(( $(ls -d ../devices/*/ | wc -l) + 1 ))" ]
+          [ "$(ls ./*.deb | wc -l)" = "$(( $(ls -d ../devices/*/ | wc -l) + 2 ))" ]
           for p in ./*.deb; do
             echo "### $(dpkg-deb -f "$p" Package) $(dpkg-deb -f "$p" Version) ($(dpkg-deb -f "$p" Architecture))" >> "$GITHUB_STEP_SUMMARY"
           done
