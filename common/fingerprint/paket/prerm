@@ -2,6 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -e
 if [ "$1" = remove ]; then
-	pam-auth-update --package --remove lisbon-fingerabdruck-admin lisbon-fingerabdruck-pin
+	pam-auth-update --package --remove tuxling-fingerprint-admin tuxling-fingerprint-pin
 fi
 exit 0

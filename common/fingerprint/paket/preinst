@@ -7,8 +7,13 @@ P=/etc/pam.d/kde-fingerprint
 case "$1" in
 install|upgrade)
 	case "$(dpkg-divert --listpackage $P)" in
-	tuxling-lisbon) ;;
-	*) dpkg-divert --package tuxling-lisbon --rename --divert $P.debian --add $P >/dev/null ;;
+	tuxling-fingerprint) ;;
+	tuxling-lisbon)
+		# it had this diversion before; the files stay where they are
+		dpkg-divert --package tuxling-lisbon --no-rename --remove $P >/dev/null
+		dpkg-divert --package tuxling-fingerprint --no-rename --divert $P.debian --add $P >/dev/null
+		;;
+	*) dpkg-divert --package tuxling-fingerprint --rename --divert $P.debian --add $P >/dev/null ;;
 	esac
 	;;
 esac

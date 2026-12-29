@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * pam_lisbon_finger: rules for the fingerprint of the phone, stacked around pam_fprintd (docs/fingerabdruck.md).
+ * pam_tuxling_finger: rules for the fingerprint of the phone, stacked around pam_fprintd (docs/fingerabdruck.md).
  * The module never talks to fprintd; pam_fprintd does that in the same stack.
  *
- * Settings (static, root only): defaults in /usr/share/tuxling/default/lisbon-fingerprint, then
+ * Settings (static, root only): defaults in /usr/share/tuxling/default/tuxling-fingerprint, then
  * /etc/lisbon/fingerprint.conf (a key there overrides the default), KEY=VALUE lines, '#' starts a comment.
  *   ADMIN=yes|no            fingerprint also for administrator prompts (polkit, sudo); default no
  *   PIN_AFTER_HOURS=<n>     the fingerprint needs a PIN entry within the last n hours; 0 = off (default)
@@ -19,7 +19,7 @@
  *   admin      in common-auth before pam_fprintd: PAM_SUCCESS for the services polkit-1, sudo and sudo-i when ADMIN=yes
  *              and the rules allow the fingerprint, otherwise PAM_IGNORE (the stack skips pam_fprintd).
  *   pin        in common-auth after pam_unix (reached only on success): for the screen locker's service "kde" it
- *              records the PIN entry (/run/user/<uid>/lisbon-fingerprint-pin, its mtime).
+ *              records the PIN entry (/run/user/<uid>/tuxling-fingerprint-pin, its mtime).
  *
  * The info message before PAM_AUTHINFO_UNAVAIL is the last message of the stack; the lock screen shows it as the
  * reason why the fingerprint does not unlock.
@@ -46,10 +46,10 @@
 #include <systemd/sd-bus.h>
 
 static const char *const conf_files[] = {
-	"/usr/share/tuxling/default/lisbon-fingerprint",
+	"/usr/share/tuxling/default/tuxling-fingerprint",
 	"/etc/lisbon/fingerprint.conf",
 };
-#define PIN_RECORD "lisbon-fingerprint-pin"
+#define PIN_RECORD "tuxling-fingerprint-pin"
 
 struct conf {
 	bool admin;

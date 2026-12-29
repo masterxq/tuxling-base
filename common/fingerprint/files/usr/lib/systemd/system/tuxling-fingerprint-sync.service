@@ -1,17 +1,19 @@
 # Fingerprint: before fprintd starts, aligns its list of fingers with the templates of the sensor (docs/fingerabdruck.md):
 # fingers the sensor no longer knows (new TEE firmware, discarded template store) are deleted in fprintd,
 # templates without an owner in the sensor.
+#
+# The device says in a drop-in which sensor it has, and after which service it is ready; without that nothing happens:
+#   FINGER_SOCKET   socket of the service that owns the sensor
+#   FINGER_DEVICE   name of the device in libfprint, part of the path below /var/lib/fprint
 [Unit]
-Description=Fingerabdruck: Abgleich fprintd <-> Sensor
-ConditionPathExists=/usr/lib/lisbon/lisbon-fpc-abgleich
-Requires=lisbon-fpc-hal.service
-After=lisbon-fpc-hal.service
+Description=Fingerprint: compare the fingers of fprintd and of the sensor
 Before=fprintd.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/lib/lisbon/lisbon-fpc-abgleich /run/lisbon-fpc/bridge.sock /var/lib/fprint
+Environment=FINGER_SOCKET= FINGER_DEVICE=
+ExecStart=/usr/lib/tuxling/fingerprint-sync ${FINGER_SOCKET} ${FINGER_DEVICE}
 ProtectSystem=strict
 ReadWritePaths=-/var/lib/fprint
 PrivateNetwork=yes

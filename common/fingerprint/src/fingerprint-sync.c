@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * lisbon-fpc-abgleich: brings the prints fprintd knows and the prints the sensor (HAL in the TEE) holds into line
- * before fprintd starts (lisbon-fpc-abgleich.service, docs/fingerabdruck.md).
+ * fingerprint-sync: brings the prints fprintd knows and the prints the sensor (its service in front of the TEE) holds
+ * into line before fprintd starts (tuxling-fingerprint-sync.service, docs/fingerabdruck.md).
  *
- * fprintd keeps one file per user and finger below /var/lib/fprint/<user>/lisbonfpc/lisbon-fpc-tee/; the print in
+ * fprintd keeps one file per user and finger below /var/lib/fprint/<user>/lisbonfpc/<device>/; the print in
  * it only names the finger id of the HAL. The HAL keeps the templates, sealed by the TEE. After a lost or unreadable
  * template store (new TEE firmware, store moved aside by the bridge) or a lost fprintd directory both sides differ:
  *  - a fprintd file whose finger id the HAL does not list is deleted (the finger would never match);
  *  - a finger id of the HAL that no fprintd file names is deleted in the HAL (nobody could use or delete it).
- * Without an answer of the bridge (no runtime, HAL not ready) nothing is changed.
+ * Without an answer of the service (no runtime, HAL not ready) nothing is changed.
  *
- * Usage: lisbon-fpc-abgleich [SOCKET] [STORE]   (defaults /run/lisbon-fpc/bridge.sock, /var/lib/fprint)
+ * Usage: fingerprint-sync SOCKET DEVICE [STORE]   (default /var/lib/fprint)
+ * DEVICE is the name of the device in the driver. Both empty: the phone names no sensor, nothing to do.
  */
 #include <errno.h>
 #include <fprint.h>
@@ -24,7 +25,6 @@
 #include <unistd.h>
 
 #define DRIVER "lisbonfpc"
-#define DEVICE_ID "lisbon-fpc-tee"
 #define MSG_MAX 512
 #define ANSWER_MS 10000
 
@@ -92,8 +92,9 @@ static guint32 print_fid(const char *file)
 
 int main(int argc, char **argv)
 {
-	const char *sock = argc > 1 ? argv[1] : "/run/lisbon-fpc/bridge.sock";
-	const char *store = argc > 2 ? argv[2] : "/var/lib/fprint";
+	const char *sock = argc > 2 ? argv[1] : "";
+	const char *device = argc > 2 ? argv[2] : "";
+	const char *store = argc > 3 ? argv[3] : "/var/lib/fprint";
 	g_autoptr(GHashTable) sensor = g_hash_table_new(g_direct_hash, g_direct_equal);
 	g_autoptr(GHashTable) named = g_hash_table_new(g_direct_hash, g_direct_equal);
 	g_autoptr(GDir) users = NULL;
@@ -103,13 +104,21 @@ int main(int argc, char **argv)
 	gpointer key;
 	int fd, removed = 0, kept = 0;
 
+	if (!*sock && !*device) {
+		g_print("no sensor named, nothing to compare\n");
+		return 0;
+	}
+	if (!*sock || !*device || strchr(device, '/')) {
+		g_printerr("usage: fingerprint-sync SOCKET DEVICE [STORE]\n");
+		return 2;
+	}
 	fd = bridge_connect(sock);
 	if (fd < 0) {
-		g_print("fingerprint bridge not reachable (%s), nothing to compare\n", g_strerror(errno));
+		g_print("fingerprint service not reachable (%s), nothing to compare\n", g_strerror(errno));
 		return 0;
 	}
 	if (bridge_request(fd, "HELLO", answer, sizeof(answer)) < 0 || strncmp(answer, "OK 1 ", 5)) {
-		g_print("fingerprint HAL not ready, nothing to compare\n");
+		g_print("fingerprint sensor not ready, nothing to compare\n");
 		return 0;
 	}
 	if (bridge_request(fd, "LIST", answer, sizeof(answer)) < 0 || strncmp(answer, "OK", 2)) {
@@ -129,7 +138,7 @@ int main(int argc, char **argv)
 
 	users = g_dir_open(store, 0, NULL);
 	while (users && (user = g_dir_read_name(users))) {
-		g_autofree char *dir = g_build_filename(store, user, DRIVER, DEVICE_ID, NULL);
+		g_autofree char *dir = g_build_filename(store, user, DRIVER, device, NULL);
 		g_autoptr(GDir) fingers = g_dir_open(dir, 0, NULL);
 		const char *finger;
 

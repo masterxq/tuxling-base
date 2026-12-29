@@ -107,6 +107,35 @@ network to the PC). Depends on the packages of the common package lists." \
 Conflicts: mobile-usb-networking
 Replaces: mobile-usb-networking"
 
+# ---- tuxling-fingerprint ----
+# for phones with a fingerprint sensor: a package of its own, as it has compiled parts and changes the login. Its files were
+# in tuxling-lisbon before.
+FP=$CO/fingerprint
+K=$W/fingerprint
+A=$(dpkg --print-architecture)
+tree "$FP/files" "$K"
+(
+	export DEB_BUILD_MAINT_OPTIONS=hardening=+all
+	eval "$(dpkg-buildflags --export=sh)"
+	P=$K/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/security
+	mkdir -p "$P" "$K/usr/lib/tuxling"
+	gcc $CPPFLAGS $CFLAGS -Wall -Wextra -Werror -fPIC -shared -o "$P/pam_tuxling_finger.so" "$FP/src/pam_tuxling_finger.c" \
+		$LDFLAGS -Wl,-z,defs -lpam -lsystemd
+	chmod 644 "$P/pam_tuxling_finger.so"
+	# the earlier name: a common-auth the administrator changed is not rewritten and still has it
+	ln -s pam_tuxling_finger.so "$P/pam_lisbon_finger.so"
+	gcc $CPPFLAGS $CFLAGS -Wall -Wextra -Werror $(pkg-config --cflags libfprint-2 glib-2.0) \
+		-o "$K/usr/lib/tuxling/fingerprint-sync" "$FP/src/fingerprint-sync.c" $LDFLAGS $(pkg-config --libs libfprint-2 glib-2.0)
+	strip --strip-unneeded "$P/pam_tuxling_finger.so" "$K/usr/lib/tuxling/fingerprint-sync"
+)
+scripts "$FP/paket" "$K"
+deb "$K" tuxling-fingerprint "$A" "$( { echo "tuxling-common (= $VERSION)"; list "$FP/depends.list"; } | commas)" \
+	"tuxling: fingerprint for lock screen and administrator prompts" \
+"PAM rules around pam_fprintd (PIN first after the start, limit of attempts)
+and the comparison of the fingers of fprintd with those of the sensor. For
+phones with a sensor; their package brings the driver." \
+"Replaces: tuxling-lisbon (<< $VERSION)"
+
 # ---- tuxling-<device> ----
 # devices/<device>/package.sh sets DEVICE_NAME and DEVICE_ARCH and defines
 #   device_build <work folder>      compile the helper programs of the device into the work folder

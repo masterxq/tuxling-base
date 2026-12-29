@@ -5,6 +5,7 @@
 #   tuxling-common      (all) common/files, the appearance (common/aussehen) and the package scripts common/paket/;
 #                       depends on the packages of the common package lists (common/pakete/*.list, the list of the
 #                       user interface and tuxling/eigene.list) except those a device deselects in its ohne.list
+#   tuxling-fingerprint common/fingerprint: PAM rules and the comparison of the finger lists, for phones with a sensor
 #   tuxling-<device>    devices/<device>/files, the parts devices/<device>/package.sh adds (helper programs are
 #                       compiled here) and the package scripts devices/<device>/paket/; depends on tuxling-common of
 #                       the same version, on the package lists of the device and on the common packages another
