@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Modem setup in place of qcom-modem-setup: only GNSS. That script binds the first card to the primary
+# session of the modem; with a modem object per SIM, ModemManager selects the card of each slot itself
+# (60-enchilada-modem.rules).
+
+n=0
+until qmicli --silent -p -d qrtr://0 --uim-noop >/dev/null 2>&1; do
+	n=$((n + 1))
+	[ $n -ge 45 ] && { echo "E: no modem"; exit 2; }
+	sleep 1
+done
+echo "I: modem after $n s"
+
+qmicli --silent -d qrtr://0 --loc-set-engine-lock=mt || echo "W: GNSS engine lock not set"
+qmicli --silent -d qrtr://0 --loc-set-nmea-types=all || echo "W: GNSS NMEA types not set"
+exit 0

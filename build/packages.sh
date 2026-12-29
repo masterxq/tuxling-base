@@ -106,6 +106,7 @@ Replaces: mobile-usb-networking"
 
 # ---- tuxling-<device> ----
 # devices/<device>/package.sh sets DEVICE_NAME and DEVICE_ARCH and defines
+#   DEVICE_FIELDS                   further control fields (optional), one "<Field>: <value>" per line
 #   device_build <work folder>      compile the helper programs of the device into the work folder
 #   device_package <package tree>   add everything besides files/ to the package tree (may use tree; B is the work
 #                                   folder of device_build, DE the folder of the device)
@@ -129,7 +130,8 @@ for DEVICE in $DEVICES; do (
 "Configuration, services, scripts and helper programs of the tuxling phone
 system for this device. Depends on tuxling-common, the device packages
 and the kernel." \
-"Protected: yes"
+"Protected: yes${DEVICE_FIELDS:+
+$DEVICE_FIELDS}"
 ) done
 
 (cd /out && sha256sum ./*.deb | sed 's|\./||' > SHA256SUMS)

@@ -12,7 +12,7 @@
 set -u
 W=${1:-}
 [ -n "$W" ] && [ -d "$W" ] || { echo "enchilada-einspielen <wurzel> < rootfs.tar.gz" >&2; exit 2; }
-ERHALT_PFADE="etc/machine-id etc/default/tuxling-sim etc/NetworkManager/system-connections
+ERHALT_PFADE="etc/machine-id etc/NetworkManager/system-connections
 	var/lib/NetworkManager/NetworkManager.state var/lib/systemd/rfkill var/lib/bluetooth var/lib/vigil"
 N=$W/tuxling-neu
 stirb() { echo "ERROR: $*"; exit 1; }
