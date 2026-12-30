@@ -1,23 +1,28 @@
 #!/usr/bin/python3 -IS
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tuning of the Moto G60s cameras for libcamera (IPA mtkisp50), made on the phone from its Android.
+"""Tuning of the Moto G60s, made on the phone from its Android: of the cameras for libcamera (IPA mtkisp50), and, called
+as update-speech-tuning, of the speech enhancement of the modem for ccci-speech.
 
   sudo update-camera-tuning                 the newest script from the internet
   sudo update-camera-tuning --script <file> a script from this phone
   update-camera-tuning --after-apt          as started by lisbon-camera-tuning.service: waits for the end of apt
 
-The script is a project of its own (https://github.com/gosuperyolo/mt6785-camera-tuning). It reads the camera libraries of
-the manufacturer and makes one file per camera, and reference.json for the calibration of the single modules
-(kamera-exemplar). It is fetched for each run and not kept.
+and the same with update-speech-tuning (lisbon-speech-tuning.service). The scripts are projects of their own (URL below).
+They read files of the manufacturer and make
 
-It runs as a user without rights, without network, and sees of Android only copies of the camera libraries. This program
-looks at the results and puts them into /var/lib/libcamera/ipa/mtkisp50, which libcamera searches before the files from
-the installer (configuration.yaml); after an error the old file stays. The proxy is taken from the environment
-(https_proxy).
+  camera   one file per camera, and reference.json for the calibration of the single modules (kamera-exemplar), in
+           /var/lib/libcamera/ipa/mtkisp50, which libcamera searches before the files from the installer
+           (configuration.yaml)
+  speech   parameter.bin in /var/lib/ccci-speech, which ccci-speech takes before the file from the installer
+
+A script is fetched for each run and not kept. It runs as a user without rights, without network, and sees of Android
+only copies of the files it needs. This program looks at the results and puts them in their place; after an error the old
+file stays. The proxy is taken from the environment (https_proxy).
 
 The exit code is 0 when all files are there and current, else 1.
 """
 
+import collections
 import fcntl
 import json
 import os
@@ -29,20 +34,19 @@ import sys
 import tempfile
 import time
 import urllib.request
+import zlib
 
-URL = "https://raw.githubusercontent.com/gosuperyolo/mt6785-camera-tuning/main/camera-tuning.py"
+URL = "https://raw.githubusercontent.com/gosuperyolo/mt6785-%s-tuning/main/%s-tuning.py"
 SENSORS = "ov64b40", "ov16a1q", "s5k5e9", "s5k4h7"
 REFERENCE = "reference.json"
-OUTPUT = "/var/lib/libcamera/ipa/mtkisp50"
 # It knows the names of its algorithms
 IPA = "/usr/lib/aarch64-linux-gnu/libcamera/ipa/ipa_mtkisp50.so"
 CALIBRATION = ("lisbon-kamera-exemplar.service", "lisbon-kamera-exemplar@s5k5e9.service",
                "lisbon-kamera-exemplar@s5k4h7.service")
-FOLDER = "/lib64"
-LIBRARIES = re.compile(r"(libCamera_motlisbon|mot_lisbon_)[A-Za-z0-9_]+\.so")
+SPEECH = "parameter.bin"
 DEBUGFS = "/usr/sbin/debugfs"
 LIMIT = 8 << 20
-AGAIN = "Try again later with: sudo update-camera-tuning"
+AGAIN = "Try again later with: sudo update-%s-tuning"
 
 SANDBOX = """DynamicUser=yes
 PrivateNetwork=yes
@@ -87,7 +91,7 @@ def wait_for_apt(lock="/var/lib/dpkg/lock-frontend", seconds=1800):
             time.sleep(2)
 
 
-def fetch(url=URL, attempts=3):
+def fetch(url, attempts=3):
     for attempt in range(attempts):
         if attempt:
             time.sleep(3)
@@ -159,21 +163,23 @@ def debugfs(path, offset, commands):
     return p.stdout
 
 
-def copy_libraries(path, target):
-    """Puts the camera libraries of each vendor partition into a folder of its own, returns how many"""
-    number = 0
+def copy_files(kind, path, target):
+    """Puts the files of each vendor partition into a folder of its own, returns the folders that have some"""
+    found = []
     for i, offset in enumerate(vendor_partitions(path)):
         folder = os.path.join(target, str(i))
         os.mkdir(folder)
-        # /inode/mode/user/group/name/size/
-        entries = [x.split("/") for x in debugfs(path, offset, "ls -p %s\n" % FOLDER).splitlines()]
-        names = {x[5] for x in entries if len(x) == 8 and LIBRARIES.fullmatch(x[5]) and x[2].startswith("10")
-                 and x[6].isdigit() and int(x[6]) <= LIMIT}
-        debugfs(path, offset, "".join("dump %s/%s %s/%s\n" % (FOLDER, x, folder, x) for x in sorted(names)))
+        for source, pattern in kind.files:
+            # /inode/mode/user/group/name/size/
+            entries = [x.split("/") for x in debugfs(path, offset, "ls -p %s\n" % source).splitlines()]
+            names = {x[5] for x in entries if len(x) == 8 and re.fullmatch(pattern, x[5]) and x[2].startswith("10")
+                     and x[6].isdigit() and int(x[6]) <= LIMIT}
+            debugfs(path, offset, "".join("dump %s/%s %s/%s\n" % (source, x, folder, x) for x in sorted(names)))
         for name in os.listdir(folder):
             os.chmod(os.path.join(folder, name), 0o644)
-            number += 1
-    return number
+        if os.listdir(folder):
+            found.append(folder)
+    return found
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -195,14 +201,20 @@ def read_result(path):
         data = f.read(LIMIT + 1)
     if len(data) > LIMIT:
         raise Failed("the file is too large")
+    return data
+
+
+def check_tuning(data):
+    """An algorithm that libcamera does not know would stop the camera"""
     try:
-        return data.decode("utf-8")
+        with open(IPA, "rb") as f:
+            ipa = f.read()
+    except OSError:
+        raise Failed("the installed libcamera does not support this camera, update the system first") from None
+    try:
+        text = data.decode("utf-8")
     except UnicodeDecodeError:
         raise Failed("not a text") from None
-
-
-def check_tuning(text, ipa):
-    """An algorithm that libcamera does not know would stop the camera"""
     version = re.findall(r"^version: *([0-9]+) *$", text, re.M)
     names = re.findall(r"^ *- ([A-Z][A-Za-z0-9]+): *$", text, re.M)
     if len(version) != 1 or not names or not text.endswith("\n...\n"):
@@ -211,9 +223,9 @@ def check_tuning(text, ipa):
         raise Failed("made for another version of libcamera, update the system first")
 
 
-def check_reference(text):
+def check_reference(data):
     try:
-        content = json.loads(text)
+        content = json.loads(data)
         fits = content["format"] == 2 and all(content["sensors"][x]["light_gains"] for x in SENSORS)
     except (ValueError, KeyError, TypeError):
         fits = False
@@ -221,12 +233,56 @@ def check_reference(text):
         raise Failed("not made for this version of the calibration, update the system first")
 
 
+def check_speech(data):
+    """Its header, as in src/speech-params.h of ccci-speech"""
+    if len(data) < 0x60 or data[:8] != b"LSPRACHE":
+        raise Failed("not a parameter file")
+    version, _, size, checksum = struct.unpack_from("<HHII", data, 8)
+    if version != 2:
+        raise Failed("made for another version of ccci-speech, update the system first")
+    if size != len(data) or checksum != zlib.crc32(data[0x14:]):
+        raise Failed("the file is damaged")
+
+
+def renew_calibration(new):
+    if REFERENCE in new:
+        subprocess.run(["systemctl", "restart", *CALIBRATION], stdin=subprocess.DEVNULL)
+
+
+def start_speech(new):
+    """Without parameters the service has not started. A running one is left alone, there may be a call: it takes a new
+    file at the next start of the phone."""
+    subprocess.run(["systemctl", "--no-block", "start", "ccci-speech.service"], stdin=subprocess.DEVNULL)
+
+
+# files: folder and names on the vendor partition; results: names and their checks; then: called with the new ones
+Kind = collections.namedtuple("Kind", "name files output results then")
+KINDS = {
+    "camera": Kind(
+        "camera",
+        [("/lib64", r"(libCamera_motlisbon|mot_lisbon_)[A-Za-z0-9_]+\.so")],
+        "/var/lib/libcamera/ipa/mtkisp50",
+        {**{x + ".yaml": check_tuning for x in SENSORS}, REFERENCE: check_reference},
+        renew_calibration,
+    ),
+    "speech": Kind(
+        "speech",
+        [("/etc/audio_param", r"[A-Za-z0-9_]+\.xml"),
+         ("/lib64", r"libspeechparser_vendor\.so|libaudio_param_parser-vnd\.so"),
+         ("/lib64/hw", r"audio\.primary\.mt6785\.so")],
+        "/var/lib/ccci-speech",
+        {SPEECH: check_speech},
+        start_speech,
+    ),
+}
+
+
 def replace(path, content):
     folder, name = os.path.split(path)
     os.makedirs(folder, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".%s." % name, dir=folder)
     try:
-        with open(fd, "w", encoding="utf-8") as f:
+        with open(fd, "wb") as f:
             f.write(content)
             f.flush()
             os.fchmod(f.fileno(), 0o644)
@@ -237,29 +293,21 @@ def replace(path, content):
         raise
 
 
-def take(results, output=OUTPUT, library=IPA):
+def take(kind, results, output=None):
     """Puts the results in their place, returns the names of the missing ones and of the new ones"""
-    try:
-        with open(library, "rb") as f:
-            ipa = f.read()
-    except OSError:
-        raise Failed("the installed libcamera does not support these cameras, update the system first") from None
     missing, new = [], []
-    for name in [x + ".yaml" for x in SENSORS] + [REFERENCE]:
-        path = os.path.join(output, name)
+    for name, check in kind.results.items():
+        path = os.path.join(output or kind.output, name)
         try:
-            text = read_result(os.path.join(results, name))
-            if name == REFERENCE:
-                check_reference(text)
-            else:
-                check_tuning(text, ipa)
+            data = read_result(os.path.join(results, name))
+            check(data)
             try:
-                with open(path, encoding="utf-8") as f:
-                    current = f.read() == text
-            except (OSError, UnicodeDecodeError):
+                with open(path, "rb") as f:
+                    current = f.read() == data
+            except OSError:
                 current = False
             if not current:
-                replace(path, text)
+                replace(path, data)
                 new.append(name)
             print("%s: %s" % (name, "is up to date" if current else "written"))
         except (Failed, OSError) as e:
@@ -269,52 +317,59 @@ def take(results, output=OUTPUT, library=IPA):
     return missing, new
 
 
-def run(script, libraries, results):
+def run(script, android, results):
     command = ["systemd-run", "--quiet", "--collect", "--wait", "--pipe", "--service-type=exec",
-               "--unit=update-camera-tuning-%d" % os.getpid()]
+               "--unit=update-tuning-%d" % os.getpid()]
     for line in SANDBOX.splitlines():
         command += ["-p", line]
-    # below /run/camera-tuning, because the places outside are closed to other users
-    command += ["-p", "BindReadOnlyPaths=%s:/run/camera-tuning/script.py" % script,
-                "-p", "BindReadOnlyPaths=%s:/run/camera-tuning/android" % libraries,
-                "-p", "BindPaths=%s:/run/camera-tuning/results" % results,
-                "/usr/bin/python3", "-IS", "/run/camera-tuning/script.py", "/run/camera-tuning/android",
-                "/run/camera-tuning/results"]
+    # below /run/tuning, because the places outside are closed to other users
+    command += ["-p", "BindReadOnlyPaths=%s:/run/tuning/script.py" % script,
+                "-p", "BindReadOnlyPaths=%s:/run/tuning/android" % android,
+                "-p", "BindPaths=%s:/run/tuning/results" % results,
+                "/usr/bin/python3", "-IS", "/run/tuning/script.py", "/run/tuning/android",
+                "/run/tuning/results"]
     p = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     # its own report only when something is missing: the paths in it mean nothing here
     return p.returncode, re.sub(r"[^\n\x20-\x7e]", "?", p.stdout.decode("utf-8", "replace"))[-2000:].strip()
 
 
-def update(script, partition="/dev/disk/by-partlabel/super"):
+def update(kind, script, partition="/dev/disk/by-partlabel/super"):
     if not os.path.exists(partition):
         raise Failed("the phone has no Android partition %s" % os.path.basename(partition))
-    # the libraries are some 40 MB: not into the memory
-    with tempfile.TemporaryDirectory(prefix="update-camera-tuning-", dir="/var/tmp") as work:
-        place, libraries, results = (os.path.join(work, x) for x in ("script.py", "android", "results"))
+    # the camera libraries are some 40 MB: not into the memory
+    with tempfile.TemporaryDirectory(prefix="update-tuning-", dir="/var/tmp") as work:
+        place, android, results = (os.path.join(work, x) for x in ("script.py", "android", "results"))
         with open(place, "wb") as f:
             f.write(script)
         os.chmod(place, 0o644)
-        os.mkdir(libraries)
+        os.mkdir(android)
         os.mkdir(results)
         os.chmod(results, 0o777)
-        if not copy_libraries(partition, libraries):
-            raise Failed("no camera files on the Android partition")
-        code, report = run(place, libraries, results)
-        missing, new = take(results)
-    if (missing or code) and report:
-        print("report of the script:\n  " + report.replace("\n", "\n  "), file=sys.stderr)
-    if REFERENCE in new:
-        subprocess.run(["systemctl", "restart", *CALIBRATION], stdin=subprocess.DEVNULL)
+        folders = copy_files(kind, partition, android)
+        if not folders:
+            raise Failed("no %s files on the Android partition" % kind.name)
+        reports = []
+        # one of them may be left from an older Android
+        for folder in folders:
+            code, report = run(place, folder, results)
+            if not code:
+                break
+            reports.append(report)
+        missing, new = take(kind, results)
+    if missing or code:
+        print("report of the script:\n  " + "\n".join(reports + [""]).strip().replace("\n", "\n  "), file=sys.stderr)
+    kind.then(new)
     return missing
 
 
-def main(args):
+def main(args, name="camera"):
+    kind, title = KINDS[name], name.capitalize()
     after_apt = args == ["--after-apt"]
     if args and not after_apt and (len(args) != 2 or args[0] != "--script"):
         print(__doc__.strip())
         return 0 if args[0] in ("-h", "--help") else 2
     if os.geteuid():
-        print("Root is needed: sudo update-camera-tuning", file=sys.stderr)
+        print("Root is needed: sudo update-%s-tuning" % name, file=sys.stderr)
         return 1
     os.umask(0o022)
     try:
@@ -324,17 +379,17 @@ def main(args):
             with open(args[1], "rb") as f:
                 script = f.read()
         else:
-            script = fetch()
-        missing = update(script)
+            script = fetch(URL % (name, name))
+        missing = update(kind, script)
     except (Failed, OSError, subprocess.SubprocessError) as e:
-        print("Camera tuning not updated: %s. %s" % (e, AGAIN), file=sys.stderr)
+        print("%s tuning not updated: %s. %s" % (title, e, AGAIN % name), file=sys.stderr)
         return 1
     if missing:
-        print("Camera tuning: without current values: %s" % ", ".join(missing), file=sys.stderr)
+        print("%s tuning: without current values: %s" % (title, ", ".join(missing)), file=sys.stderr)
         return 1
-    print("Camera tuning is up to date.")
+    print("%s tuning is up to date." % title)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:], "speech" if "speech" in os.path.basename(sys.argv[0]) else "camera"))
