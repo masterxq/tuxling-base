@@ -1,0 +1,4 @@
+// tuxling: shipped as /usr/share/tuxling/etc/apt/apt.conf.d/50tuxling-kernel, /etc holds a link to it; every
+// update replaces it. Own settings belong in a separate file in /etc/apt/apt.conf.d/.
+// Installed kernels stay as fallback: apt autoremove keeps them (tuxling-kernel-select --prune keeps three).
+APT::NeverAutoRemove { "^linux-image-[0-9.]+-enchilada-.*$"; };

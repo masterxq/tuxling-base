@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copies the firmware of the camera processor from the Android on the phone. New phones: with the start after the one of
+# droid-juicer, which restarts the phone. Phones that are set up: with the update of tuxling-enchilada (postinst).
+# Nothing waits for it. After an error the next start tries again, the cameras work without the file as well.
+[Unit]
+Description=Firmware of the camera processor from the Android on the phone
+After=droid-juicer.service
+ConditionPathExists=!/usr/lib/firmware/updates/qcom/sdm845/oneplus6/camera_icp.elf
+ConditionPathExists=!/run/tuxling-neustart
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/lib/tuxling/camera-firmware
+TimeoutStartSec=60
+RuntimeDirectory=tuxling-camera-firmware
+PrivateMounts=yes
+ProtectSystem=strict
+ReadWritePaths=/usr/lib/firmware/updates
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

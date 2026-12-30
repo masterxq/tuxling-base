@@ -9,6 +9,10 @@ configure)
 	if [ -d /run/systemd/system ]; then
 		systemctl daemon-reload || true
 		udevadm control --reload || true
+		# firmware of the camera processor, only when it is missing
+		systemctl --no-block start tuxling-camera-firmware.service || true
+		# newest tuning of the cameras, in the background after apt
+		systemctl --no-block restart tuxling-camera-tuning.service || true
 	fi
 	;;
 esac

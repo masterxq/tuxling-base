@@ -82,13 +82,6 @@ device_build() {
 	gcc $G -shared -Wl,-soname,libion.so "$W/ion.c" -o "$W/lib/libion.so"
 	strip "$W/bin/lisbon-fpc-bridge" "$W/bin/lisbon-gatekeeper" "$W"/lib/*.so
 
-	# Linux side of the fingerprint: rules next to pam_fprintd (PIN after the start, attempts, admin prompts) and the
-	# comparison of the finger list of fprintd with the templates of the sensor
-	gcc $CPPFLAGS $CFLAGS -Wall -Wextra -Werror -fPIC -shared -o "$W/pam_lisbon_finger.so" "$S/pam_lisbon_finger.c" \
-		$LDFLAGS -Wl,-z,defs -lpam -lsystemd
-	gcc $CPPFLAGS $CFLAGS -Wall -Wextra -Werror $(pkg-config --cflags libfprint-2 glib-2.0) -o "$W/lisbon-fpc-abgleich" \
-		"$S/lisbon-fpc-abgleich.c" $LDFLAGS $(pkg-config --libs libfprint-2 glib-2.0)
-	strip --strip-unneeded "$W/pam_lisbon_finger.so" "$W/lisbon-fpc-abgleich"
 }
 
 device_package() {
@@ -114,10 +107,9 @@ device_package() {
 	G=$K/usr/lib/lisbon/gnss/wurzel
 	for d in dev proc sys tmp system vendor lisbon nv data/vendor/gps data/vendor/log/gps; do install -d -m 755 "$G/$d"; done
 	install -m 755 "$B/gnss/lisbon-mnl-host" "$G/lisbon/"
-	# Fingerprint (topic fingerabdruck): units, rules, fprintd setting and the PAM service of the lock screen
-	# (kde-fingerprint is a conffile of libkscreenlocker6: preinst diverts the Debian version with dpkg-divert,
-	# /etc/pam.d/kde-fingerprint becomes a link) from fingerabdruck/files; libfprint with the driver lisbonfpc is a
-	# package of its own. Runtime root with mount points (the units bind busybox from busybox-static), start
+	# Fingerprint (topic fingerabdruck): units, rules and fprintd setting of the sensor from fingerabdruck/files. What
+	# every phone with a sensor needs (rules of the lock screen, PAM) is tuxling-fingerprint; libfprint with the driver
+	# lisbonfpc is a package of its own. Runtime root with mount points (the units bind busybox from busybox-static), start
 	# scripts and the helper programs; the units bind the vendor parts read-only from the stock data
 	# (/run/lisbon-stock/fingerabdruck). The Gatekeeper and the Keymaster of keyhold (android-tee) run in the same root.
 	tree "$DE/fingerabdruck/files" "$K"
@@ -131,7 +123,4 @@ device_package() {
 	: > "$F/bin/busybox"
 	install -m 755 "$B/fingerprint/bin/lisbon-fpc-bridge" "$B/fingerprint/bin/lisbon-gatekeeper" "$F/lisbon/bin/"
 	install -m 644 "$B/fingerprint"/lib/*.so "$F/lisbon/lib/"
-	# postinst enters the profiles lisbon-fingerabdruck-admin/-pin into common-auth with pam-auth-update
-	install -D -m 644 "$B/fingerprint/pam_lisbon_finger.so" "$K/usr/lib/aarch64-linux-gnu/security/pam_lisbon_finger.so"
-	install -m 755 "$B/fingerprint/lisbon-fpc-abgleich" "$K/usr/lib/lisbon/"
 }

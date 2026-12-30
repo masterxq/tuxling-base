@@ -5,3 +5,10 @@ qcom-va-driver
 # Kernel: meta package of the newest kernel; the hooks of qcom-phone-utils make its boot image and write it to
 # boot_<slot>
 linux-image-tuxling-enchilada
+# fingerprint sensor on the back: services in front of the applications of the secure world (project qsee-services, own
+# repository); rules of lock screen and administrator prompts, shared by all phones with a sensor (tuxling-base)
+qsee-services
+tuxling-fingerprint
+
+# Location from the Qualcomm modem
+tuxling-gnss-qcom

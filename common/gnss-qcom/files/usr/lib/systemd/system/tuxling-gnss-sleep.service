@@ -1,0 +1,27 @@
+[Unit]
+Description=GNSS receiver off while the phone sleeps
+# An application may still be connected. Started before the sleep, stopped after it.
+ConditionPathExists=/usr/share/tuxling/gnss/profile.conf
+DefaultDependencies=no
+Before=sleep.target
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/tuxling/gnss/tuxling-gnssd --sleep
+ExecStopPost=/usr/libexec/tuxling/gnss/tuxling-gnssd --wake
+User=tuxling-gnss
+Group=tuxling-gnss
+RuntimeDirectory=tuxling-gnss-state
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=8
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=sleep.target

@@ -1,0 +1,38 @@
+[Unit]
+Description=GNSS receiver of the Qualcomm modem
+Requires=tuxling-gnss.socket
+After=tuxling-gnss.socket ModemManager.service dbus.socket
+# Every short use is a start, with a profile that stops the receiver after a second up to one every two seconds. The
+# default limit of 5 in 10 s would then switch the socket off for good. A service that fails at once still hits this one.
+StartLimitIntervalSec=60
+StartLimitBurst=30
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/tuxling/gnss/tuxling-gnssd
+# After a crash the session in ModemManager would stay on.
+ExecStopPost=/usr/libexec/tuxling/gnss/tuxling-gnssd --release
+User=tuxling-gnss
+Group=tuxling-gnss
+# Not the directory of the socket: that one belongs to the socket unit.
+RuntimeDirectory=tuxling-gnss-state
+RuntimeDirectoryPreserve=yes
+StateDirectory=tuxling-gnss
+StateDirectoryMode=0700
+Environment=XTRA_CACHE=/var/cache/tuxling-gnss/xtra
+TimeoutStopSec=15
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_QIPCRTR
+# The quality of the clock is read with clock_adjtime; ProtectClock= would forbid that.
+SystemCallFilter=@system-service adjtimex clock_adjtime
+SystemCallErrorNumber=EPERM

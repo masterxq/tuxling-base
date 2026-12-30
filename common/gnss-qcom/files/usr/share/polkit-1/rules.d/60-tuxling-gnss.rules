@@ -1,0 +1,7 @@
+// The GNSS service switches the receiver on and off through ModemManager and reads its sentences.
+polkit.addRule(function(action, subject) {
+    if (subject.user == "tuxling-gnss" &&
+        (action.id == "org.freedesktop.ModemManager1.Device.Control" ||
+         action.id == "org.freedesktop.ModemManager1.Location"))
+        return polkit.Result.YES;
+});

@@ -1,0 +1,9 @@
+[Unit]
+Description=Requests for GNSS orbit data
+ConditionPathExists=/usr/share/tuxling/gnss/profile.conf
+
+[Path]
+PathChanged=/run/tuxling-gnss-state/xtra-request
+
+[Install]
+WantedBy=multi-user.target

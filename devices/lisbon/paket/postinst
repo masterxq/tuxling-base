@@ -5,11 +5,6 @@ case "$1" in
 configure)
 	/usr/lib/tuxling/presets tuxling-lisbon
 	systemd-sysusers lisbon-gnss.conf
-	pam-auth-update --package
-	# libkscreenlocker6 unpacked in the same run before preinst added the diversion: its new configuration file lies
-	# at the original name; it belongs under the diverted name
-	P=/etc/pam.d/kde-fingerprint
-	if [ "$(dpkg-divert --listpackage $P)" = tuxling-lisbon ] && [ -f $P.dpkg-new ]; then mv -f $P.dpkg-new $P.debian; fi
 	[ ! -x /usr/bin/glib-compile-schemas ] || glib-compile-schemas /usr/share/glib-2.0/schemas
 	# first installation: Plasma Login is pulled by the theme oberflaeche (no alias display-manager.service),
 	# default.target comes from lisbon-profil-generator
@@ -18,6 +13,8 @@ configure)
 		systemctl daemon-reload || true
 		udevadm control --reload || true
 		udevadm trigger --action=change /sys/class/fingerprint/fpc_spi 2>/dev/null || true
+		# newest tuning of the cameras and of the speech enhancement, in the background after apt
+		systemctl --no-block restart lisbon-camera-tuning.service lisbon-speech-tuning.service || true
 		# files of the manufacturer for keyhold: missing ones are looked for again with every update, and never stop it
 		systemctl --no-block restart lisbon-keymaster-files.service || true
 		if systemctl --quiet is-active keyhold-android-tee.service; then
