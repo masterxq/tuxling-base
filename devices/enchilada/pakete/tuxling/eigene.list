@@ -9,3 +9,6 @@ linux-image-tuxling-enchilada
 # repository); rules of lock screen and administrator prompts, shared by all phones with a sensor (tuxling-base)
 qsee-services
 tuxling-fingerprint
+
+# Location from the Qualcomm modem
+tuxling-gnss-qcom
