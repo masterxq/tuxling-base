@@ -7,3 +7,6 @@ qcom-support-common
 feedbackd-device-themes
 # sensors on the sensor DSP (SLPI): FastRPC service for libssc/iio-sensor-proxy, files from droid-juicer
 hexagonrpcd
+
+# Qualcomm GNSS receiver and orbit downloader
+python3-dbus

@@ -11,5 +11,6 @@ device_build() {
 	strip --strip-unneeded "$1/tuxling-screen"
 }
 device_package() {
+	tree "$S/common/gnss-qcom" "$1"
 	install -D -m 755 "$B/tuxling-screen" "$1/usr/lib/tuxling/tuxling-screen"
 }
