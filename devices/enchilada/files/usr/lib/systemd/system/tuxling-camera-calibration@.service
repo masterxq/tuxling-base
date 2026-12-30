@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Calibration of a camera module for libcamera, from its EEPROM: writes /var/lib/libcamera/ipa/vfe170/<sensor>-unit.yaml
 # when it is missing, of another module or phone, or of an older version of the export. Started by
-# 61-enchilada-camera-calibration.rules for each EEPROM, so that no camera waits for another one. An error is only
-# logged, the camera works without the file as well.
+# 61-enchilada-camera-calibration.rules for each EEPROM, so that no camera waits for another one. Nothing in the
+# start waits for it: libcamera reads the file when a program opens the camera, which takes some seconds more, and a
+# program opened later gets a new one anyway. An error is only logged, the camera works without the file as well.
 [Unit]
 Description=Calibration of the camera module %i for libcamera
-Before=systemd-user-sessions.service
 
 [Service]
 Type=oneshot
@@ -16,6 +16,4 @@ StateDirectory=libcamera/ipa/vfe170
 ProtectSystem=strict
 ProtectHome=yes
 ProtectKernelTunables=yes
-PrivateNetwork=yes
-PrivateTmp=yes
 NoNewPrivileges=yes
