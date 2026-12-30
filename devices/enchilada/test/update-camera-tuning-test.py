@@ -1,8 +1,9 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""update-camera-tuning: slot, download, and what is taken from the results of the script"""
+"""update-camera-tuning: slot, download, how the script is called and what is taken from its results"""
 
 import contextlib
+import hashlib
 import http.server
 import importlib.machinery
 import importlib.util
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 
 sys.dont_write_bytecode = True
 PROGRAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../files/usr/sbin/update-camera-tuning")
@@ -93,6 +95,86 @@ class Results(Case):
     def test_libcamera_without_these_cameras(self):
         with self.assertRaises(uct.Failed):
             uct.take(self.at("results"), self.at("output"), self.at("nothing"))
+
+
+class Stabiliser(Case):
+    def setUp(self):
+        super().setUp()
+        self.write("results/firmware/bu24218.bin", "firmware")
+        self.restarts = 0
+
+    def restart(self):
+        self.restarts += 1
+        return True
+
+    def take(self, checksum=hashlib.sha256(b"firmware").hexdigest(), restart=None):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            there = uct.take_stabiliser(self.at("results"), self.at("fw"), checksum, restart or self.restart)
+        return there, out.getvalue()
+
+    def test_written_then_current(self):
+        self.assertEqual(self.take(), (True, "image stabiliser: written\n"))
+        self.assertEqual(stat.S_IMODE(os.stat(self.at("fw/bu24218.bin")).st_mode), 0o644)
+        os.unlink(self.at("results/firmware/bu24218.bin"))
+        self.assertEqual(self.take(), (True, "image stabiliser: is up to date\n"))
+        self.assertEqual((self.restarts, os.listdir(self.at("fw"))), (1, ["bu24218.bin"]))
+
+    def test_damaged_file_is_replaced(self):
+        self.write("fw/bu24218.bin", "half")
+        self.assertTrue(self.take()[0])
+        with open(self.at("fw/bu24218.bin")) as f:
+            self.assertEqual(f.read(), "firmware")
+
+    def test_only_the_known_firmware(self):
+        there, text = self.take("0" * 64)
+        self.assertEqual((there, self.restarts, os.path.exists(self.at("fw"))), (False, 0, False))
+        self.assertIn("unknown firmware", text)
+        os.unlink(self.at("results/firmware/bu24218.bin"))
+        self.assertFalse(self.take()[0])
+
+    def test_driver(self):
+        for name in ("driver/unbind", "driver/bind", "driver/16-003e/name", "one.camss/runtime_status"):
+            self.write(name, "")
+        for state, expected in (("active", (False, "")), ("suspended", (True, "16-003e"))):
+            self.write("one.camss/runtime_status", state + "\n")
+            done = uct.restart_stabiliser(self.at("driver"), self.at("*.camss/runtime_status"))
+            with open(self.at("driver/bind")) as f:
+                self.assertEqual((done, f.read()), expected)
+
+        def fails():
+            raise OSError("no such device")
+
+        self.assertIn("after the next start", self.take(restart=fails)[1])
+
+
+class Calls(Case):
+    """The whole update without the sandbox and the partitions, with scripts that know two or three folders"""
+
+    def update(self, answers):
+        calls = []
+
+        def run(script, camera_files, results, stabiliser):
+            calls.append(stabiliser)
+            return answers[len(calls) - 1], "report"
+
+        names = {"run": run, "running_slot": lambda: "a", "take": lambda results: 0,
+                 "take_stabiliser": lambda results: False, "PARTITION": self.at("%s_%s")}
+        self.write("vendor_b", "")
+        mounts = lambda command, **_: (os.makedirs(os.path.join(command[-1], uct.CAMERA_FILES), exist_ok=True)
+                                       if command[0] == "mount" else None, subprocess.CompletedProcess(command, 0))[1]
+        with contextlib.ExitStack() as stack, contextlib.redirect_stderr(io.StringIO()):
+            for name, value in names.items():
+                stack.enter_context(unittest.mock.patch.object(uct, name, value))
+            stack.enter_context(unittest.mock.patch.object(uct.subprocess, "run", mounts))
+            real = tempfile.TemporaryDirectory
+            stack.enter_context(unittest.mock.patch.object(uct.tempfile, "TemporaryDirectory",
+                                                           lambda prefix, dir: real(prefix=prefix)))
+            return uct.update(b"script"), calls
+
+    def test_old_and_new_script(self):
+        self.assertEqual(self.update([2, 0]), ((0, True), [True, False]))
+        self.assertEqual(self.update([1]), ((0, False), [True]))
 
 
 class Slot(Case):

@@ -11,13 +11,17 @@ the vendor partition of the Android slot and makes one file per camera. It is fe
 
 It runs as a user without rights, without network, and sees of Android only the folder with the camera files, read-only.
 This program looks at the results and puts them into /var/lib/libcamera/ipa/vfe170; after an error the old file stays.
+It also takes the firmware of the image stabiliser from the script (bu24218.bin), only with the known checksum.
 Without the files the cameras work with neutral values. The proxy is taken from the environment (https_proxy).
 
 It runs with each installation of tuxling-enchilada, and once in the update after the first start through the installer.
-The exit code is 0 when the files of all cameras are there and current, else 1.
+The exit code is 0 when the files of all cameras are there and current, else 1. An older version of the script without the
+firmware is no error.
 """
 
 import fcntl
+import glob
+import hashlib
 import os
 import re
 import stat
@@ -35,6 +39,12 @@ OUTPUT = "/var/lib/libcamera/ipa/vfe170"
 INSTALLED = "/usr/share/libcamera/ipa/vfe170"
 PARTITION = "/dev/disk/by-partlabel/%s_%s"
 CAMERA_FILES = "lib/camera"
+# Image stabiliser of the main camera: its driver loads the file by this name (device tree)
+STABILISER = "bu24218.bin"
+STABILISER_SUM = "074a91f0dcf743db5c1987e92581e1161bf295e3b27dc7d64625019b83d43ccb"
+FIRMWARE = "/usr/lib/firmware/updates/qcom/sdm845/oneplus6"
+DRIVER = "/sys/bus/i2c/drivers/bu24218"
+CAMERA_POWER = "/sys/bus/platform/devices/*.camss/power/runtime_status"
 LIMIT = 8 << 20
 AGAIN = "Try again later with: sudo update-camera-tuning"
 
@@ -158,10 +168,7 @@ def read_result(path):
         data = f.read(LIMIT + 1)
     if len(data) > LIMIT:
         raise Failed("the file is too large")
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise Failed("not a tuning file") from None
+    return data
 
 
 def replace(path, content):
@@ -169,7 +176,7 @@ def replace(path, content):
     os.makedirs(folder, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".%s." % name, dir=folder)
     try:
-        with open(fd, "w", encoding="utf-8") as f:
+        with open(fd, "wb") as f:
             f.write(content)
             f.flush()
             os.fchmod(f.fileno(), 0o644)
@@ -180,6 +187,14 @@ def replace(path, content):
         raise
 
 
+def is_there(path, data):
+    try:
+        with open(path, "rb") as f:
+            return f.read() == data
+    except OSError:
+        return False
+
+
 def take(results, output=OUTPUT, installed=INSTALLED):
     """Puts the results in their place, returns the number of cameras without a current file"""
     version, names = known(installed)
@@ -188,17 +203,16 @@ def take(results, output=OUTPUT, installed=INSTALLED):
         name = sensor + "-model.yaml"
         path = os.path.join(output, name)
         try:
-            text = read_result(os.path.join(results, name))
-            its_version, its_names = contents(text)
+            data = read_result(os.path.join(results, name))
+            try:
+                its_version, its_names = contents(data.decode("utf-8"))
+            except UnicodeDecodeError:
+                raise Failed("not a tuning file") from None
             if its_version != version or its_names - names:
                 raise Failed("made for another version of libcamera, update the system first")
-            try:
-                with open(path, encoding="utf-8") as f:
-                    current = f.read() == text
-            except (OSError, UnicodeDecodeError):
-                current = False
+            current = is_there(path, data)
             if not current:
-                replace(path, text)
+                replace(path, data)
             print("%s: %s" % (sensor, "is up to date" if current else "written"))
         except (Failed, OSError) as e:
             failed += 1
@@ -207,7 +221,47 @@ def take(results, output=OUTPUT, installed=INSTALLED):
     return failed
 
 
-def run(script, camera_files, results):
+def restart_stabiliser(driver=DRIVER, power=CAMERA_POWER):
+    """The driver looks for its firmware when the camera starts, and not again when it was missing once. Returns whether
+    it does so now. A camera in use is left alone; open device nodes tell nothing, WirePlumber keeps them open."""
+    for path in glob.glob(power):
+        with open(path) as f:
+            if f.read().strip() == "active":
+                return False
+    for device in glob.glob(os.path.join(driver, "[0-9]*-*")):
+        for action in "unbind", "bind":
+            with open(os.path.join(driver, action), "w") as f:
+                f.write(os.path.basename(device))
+    return True
+
+
+def is_known(data, checksum):
+    return hashlib.sha256(data).hexdigest() == checksum
+
+
+def take_stabiliser(results, firmware=FIRMWARE, checksum=STABILISER_SUM, restart=restart_stabiliser):
+    """Returns whether the firmware is there"""
+    path = os.path.join(firmware, STABILISER)
+    try:
+        if os.path.exists(path) and is_known(read_result(path), checksum):
+            print("image stabiliser: is up to date")
+            return True
+        data = read_result(os.path.join(results, "firmware", STABILISER))
+        if not is_known(data, checksum):
+            raise Failed("unknown firmware")
+        replace(path, data)
+    except (Failed, OSError) as e:
+        print("image stabiliser: %s, the main camera works without it" % e, file=sys.stderr)
+        return False
+    try:
+        restarted = restart()
+    except OSError:
+        restarted = False
+    print("image stabiliser: written" + ("" if restarted else ", works after the next start of the phone"))
+    return True
+
+
+def run(script, camera_files, results, stabiliser):
     command = ["systemd-run", "--quiet", "--collect", "--wait", "--pipe", "--service-type=exec",
                "--unit=update-camera-tuning-%d" % os.getpid()]
     for line in SANDBOX.splitlines():
@@ -218,6 +272,8 @@ def run(script, camera_files, results):
                 "-p", "BindPaths=%s:/run/camera-tuning/results" % results,
                 "/usr/bin/python3", "-IS", "/run/camera-tuning/script.py", "/run/camera-tuning/android",
                 "/run/camera-tuning/results"]
+    if stabiliser:
+        command.append("/run/camera-tuning/results/firmware")
     p = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     # its own report only when something is missing: the paths in it mean nothing here
     return p.returncode, re.sub(r"[^\n\x20-\x7e]", "?", p.stdout.decode("utf-8", "replace"))[-2000:].strip()
@@ -244,13 +300,18 @@ def update(script):
             camera_files = os.path.join(mounted, CAMERA_FILES)
             if not os.path.isdir(camera_files):
                 raise Failed("no camera files on the Android partition")
-            code, report = run(place, camera_files, results)
+            code, report = run(place, camera_files, results, True)
+            old_script = code == 2
+            if old_script:
+                # an older version, which makes nothing but the tuning
+                code, report = run(place, camera_files, results, False)
         finally:
             subprocess.run(["umount", "-n", mounted], check=True, stdin=subprocess.DEVNULL)
+        stabiliser = old_script or take_stabiliser(results)
         failed = take(results)
         if (failed or code) and report:
             print("report of the script:\n  " + report.replace("\n", "\n  "), file=sys.stderr)
-        return failed
+        return failed, stabiliser
 
 
 def main(args):
@@ -270,13 +331,16 @@ def main(args):
                 script = f.read()
         else:
             script = fetch()
-        failed = update(script)
+        failed, stabiliser = update(script)
     except (Failed, OSError, subprocess.SubprocessError) as e:
         print("Camera tuning not updated: %s. %s" % (e, AGAIN), file=sys.stderr)
         return 1
     if failed:
         print("Camera tuning: %d of %d cameras without current values. The script takes only the camera files of the last "
               "OxygenOS 11." % (failed, len(SENSORS)), file=sys.stderr)
+        return 1
+    if not stabiliser:
+        print("Camera tuning is up to date, the firmware of the image stabiliser is missing.", file=sys.stderr)
         return 1
     print("Camera tuning is up to date.")
     return 0
