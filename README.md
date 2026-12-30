@@ -6,9 +6,9 @@ OnePlus 6 ("enchilada").
 
 | Package | Content |
 |---|---|
-| `tuxling-common` | configuration, services and scripts every phone uses: package sources, session, login, SSH, journal, appearance, USB network to the PC |
+| `tuxling-common` | configuration, services and scripts every phone uses: package sources, session, login, SSH, journal, appearance, USB network to the PC, kernel selection and fallback |
 | `tuxling-fingerprint` | phones with a fingerprint sensor: PAM rules of lock screen and administrator prompts, comparison of the finger lists |
-| `tuxling-lisbon` | Moto G60s: start profiles and themes, sound, modem, GNSS, fingerprint, camera, sensors, kernel selection |
+| `tuxling-lisbon` | Moto G60s: start profiles and themes, sound, modem, GNSS, fingerprint, camera, sensors |
 | `tuxling-gnss-qcom` | On-demand GNSS receiver and orbit downloader for Qualcomm phones, selected by enchilada |
 | `tuxling-enchilada` | OnePlus 6: sound, sensors, fingerprint, SIM slot, firmware, start picture and charger mode in the initramfs |
 
@@ -26,6 +26,25 @@ them with `apt update && apt upgrade`.
 Not part of these packages, so not updated this way: the boot image with its initramfs (it comes with the kernel
 package), the stock data of the device (written by the installer) and what only the image build sets up once
 (`devices/<device>/anlegen/`, users).
+
+### Kernel
+The kernel installed last is written to the boot partition of the running slot, whatever its name, and runs on trial.
+Once the system has started completely and run for five minutes, the trial is over. After three failed starts the
+initramfs writes the fallback kernel back and restarts; the phone reports that after the login.
+
+Only a published kernel becomes the fallback: its package brings `/usr/lib/modules/<release>/tuxling-release`, which
+tuxling-image adds to the builds of its main branch. A test kernel (pull request, own build, `--add`) runs until the
+next kernel is installed and never replaces the fallback. On the first use the running kernel is the fallback,
+whatever it is, as there is no other yet.
+
+`tuxling-kernel-select` lists the kernels and chooses one; the newest three packages stay installed. A kernel that
+hangs before the root file system is mounted does not reach this code: then the installer repairs the boot partition
+from the PC.
+
+What a new phone needs: `/usr/lib/tuxling/kernel-device` (the variables and functions are described at the top of
+`tuxling-kernel-select`), a call of `tuxling-kernel-select --start` in its initramfs and
+`tuxling-kernel-boot-ok.service` in its preset. Nothing of this depends on the hardware as long as the phone has
+Android boot images and partitions named `boot_a` and `boot_b`.
 
 ## Layout
 ```

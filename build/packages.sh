@@ -92,6 +92,7 @@ deb() {
 log "version $VERSION, devices: $(echo $DEVICES)"
 
 # ---- tuxling-common ----
+# Replaces tuxling-lisbon: tuxling-kernel-select was in that package before
 K=$W/common
 tree "$CO/files" "$K"
 tree "$CO/aussehen/files" "$K"
