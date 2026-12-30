@@ -12,3 +12,6 @@ tuxling-fingerprint
 
 # Location from the Qualcomm modem
 tuxling-gnss-qcom
+
+# IMS data service for voice over LTE; runs only with IMS_VOLTE=yes (/usr/share/tuxling/default/tuxling-ims)
+81voltd
