@@ -92,6 +92,7 @@ deb() {
 log "version $VERSION, devices: $(echo $DEVICES)"
 
 # ---- tuxling-common ----
+# Replaces tuxling-lisbon: tuxling-kernel-select was in that package before
 K=$W/common
 tree "$CO/files" "$K"
 tree "$CO/aussehen/files" "$K"
@@ -135,6 +136,13 @@ deb "$K" tuxling-fingerprint "$A" "$( { echo "tuxling-common (= $VERSION)"; list
 and the comparison of the fingers of fprintd with those of the sensor. For
 phones with a sensor; their package brings the driver." \
 "Replaces: tuxling-lisbon (<< $VERSION)"
+
+# Only devices with a Qualcomm location service select this package.
+K=$W/gnss-qcom
+tree "$CO/gnss-qcom/files" "$K"
+scripts "$CO/gnss-qcom/paket" "$K"
+deb "$K" tuxling-gnss-qcom all "tuxling-common, python3 (>= 3.11), python3-dbus, ca-certificates, geoclue-2.0, polkitd, systemd" \
+    "tuxling: receive satellite positions from a Qualcomm modem"
 
 # ---- tuxling-<device> ----
 # devices/<device>/package.sh sets DEVICE_NAME and DEVICE_ARCH and defines

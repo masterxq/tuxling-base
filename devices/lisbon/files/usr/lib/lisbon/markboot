@@ -39,6 +39,9 @@ done
 [ ! -x $K ] || $K --notify &
 sleep "$LAUFZEIT"
 
+# a kernel installed meanwhile has not run yet: marking the slot now would end the counting of its starts
+[ ! -x $K ] || ! $K --not-started || { echo "a new kernel starts with the next reboot, nothing marked"; exit 0; }
+
 [ -b $M ] || { echo "partition misc not found, nothing marked"; exit 0; }
 st=$($B status $M) || { echo "$st"; exit 1; }
 rc=0

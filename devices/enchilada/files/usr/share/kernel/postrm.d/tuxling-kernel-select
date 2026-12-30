@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Boot image built for a removed kernel package. Arguments of the kernel packages: <krel> <vmlinuz>
+case "${DEB_MAINT_PARAMS:-}" in *remove*|*purge*) rm -f "/boot/tuxling/boot-${1:?}.img" ;; esac
+exit 0

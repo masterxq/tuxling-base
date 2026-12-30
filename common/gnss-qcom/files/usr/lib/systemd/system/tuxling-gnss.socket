@@ -1,0 +1,15 @@
+[Unit]
+Description=GNSS positions (NMEA) for geoclue
+# Whoever connects starts the service; the receiver is on only while somebody is connected.
+ConditionPathExists=/usr/share/tuxling/gnss/profile.conf
+
+[Socket]
+ListenStream=/run/tuxling-gnss/nmea.sock
+SocketUser=root
+SocketGroup=geoclue
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
