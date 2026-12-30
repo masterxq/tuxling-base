@@ -51,7 +51,7 @@ def rfkill_blocked(root="/sys/class/rfkill"):
                     values.append(file.read().strip())
         except OSError:
             continue
-        if values[0] == "gnss" and "1" in values[1:]:
+        if values[0] == "gps" and "1" in values[1:]:
             return True
     return False
 

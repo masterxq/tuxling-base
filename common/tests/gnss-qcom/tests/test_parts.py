@@ -413,7 +413,7 @@ class Settings(unittest.TestCase):
 
     def test_rfkill(self):
         with tempfile.TemporaryDirectory() as root:
-            for number, kind, soft in ((0, "wlan", 1), (1, "gnss", 0)):
+            for number, kind, soft in ((0, "wlan", 1), (1, "gps", 0)):
                 os.mkdir("%s/rfkill%d" % (root, number))
                 for name, value in (("type", kind), ("soft", soft), ("hard", 0)):
                     with open("%s/rfkill%d/%s" % (root, number, name), "w") as file:
