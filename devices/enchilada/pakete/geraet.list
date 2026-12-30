@@ -3,6 +3,8 @@
 # pd-mapper, ALSA UCM, hooks that write the boot image). Not sdm845-support: it only adds the kernel of Mobian, and
 # the hook writes the newest installed kernel to boot_<slot>.
 qcom-support-common
+# "Start Android" (/usr/lib/tuxling/start-android): question and error message
+kdialog
 # vibration profile for feedbackd
 feedbackd-device-themes
 # sensors on the sensor DSP (SLPI): FastRPC service for libssc/iio-sensor-proxy, files from droid-juicer

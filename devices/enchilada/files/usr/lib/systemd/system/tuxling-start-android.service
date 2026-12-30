@@ -1,0 +1,11 @@
+[Unit]
+Description=Hand the next start over to Android on the other slot and restart
+# Started by "Start Android" (/usr/lib/tuxling/start-android); the polkit rule 50-tuxling-start-android.rules allows it
+# without a password. Restarts only when the slot was marked.
+SuccessAction=reboot
+
+[Service]
+Type=oneshot
+StateDirectory=tuxling/slot
+ExecStart=/bin/sh -c 'exec /usr/lib/tuxling/slot-android switch >/run/tuxling-start-android.log 2>&1'
+ExecStopPost=-/bin/cat /run/tuxling-start-android.log

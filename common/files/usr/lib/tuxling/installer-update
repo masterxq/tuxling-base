@@ -10,16 +10,18 @@
 # non-free) are added to the package sources first, for the mirror and suite of /etc/apt/sources.list. It runs once: the file is removed afterwards whatever
 # the result, so without the installer the phone keeps the state of the image (updates then through apt or
 # Discover).
+# Afterwards update-camera-tuning and update-speech-tuning run through the proxy as well (step camera), on phones that
+# have them.
 # A failed upgrade or a package that cannot be fetched or installed does not stop the rest: the apps are installed
 # anyway (one by one when the common call fails), and the run ends with step failed naming what is missing.
 #
 # Interface with the installer (same port as the proxy, every request with token=<token>):
 #   GET  /tuxling/hello                            answer "tuxling-installer <unix time of the PC>"
 #   POST /tuxling/status?step=<s>&percent=<n>      body: one line of text; steps start, update, upgrade, install,
-#                                                  session, done, failed
+#                                                  camera, session, done, failed
 #   GET  /tuxling/debs/<name>                      the .deb file
 # Tests on the PC: TUXLING_UPDATE_DIR instead of /var/lib/tuxling/installer, TUXLING_APT_HELPER instead of
-# /usr/lib/apt/apt-helper, TUXLING_APT_DIR instead of /etc/apt, apt-get from PATH.
+# /usr/lib/apt/apt-helper, TUXLING_APT_DIR instead of /etc/apt, apt-get and update-*-tuning from PATH.
 set -u
 D=${TUXLING_UPDATE_DIR:-/var/lib/tuxling/installer}
 HELPER=${TUXLING_APT_HELPER:-/usr/lib/apt/apt-helper}
@@ -111,8 +113,10 @@ if [ -n "$KOMPONENTEN" ]; then
 	mkdir -p "$APTDIR/sources.list.d"
 	echo "deb $q $KOMPONENTEN" > "$APTDIR/sources.list.d/debian-components.list"
 fi
-lauf update update || fehler "apt-get update failed"
 MANGEL=
+if [ "$UPGRADE" = yes ] || [ -n "$APPS$DEBS" ]; then
+	lauf update update || fehler "apt-get update failed"
+fi
 if [ "$UPGRADE" = yes ]; then
 	lauf upgrade -y --with-new-pkgs upgrade || MANGEL="apt-get upgrade failed"
 fi
@@ -141,6 +145,20 @@ if [ ${#PAKETE[@]} -gt 0 ] && ! lauf install -y --no-install-recommends install 
 	done
 fi
 apt-get -q clean
+
+# after the upgrade: the tuning has to fit the installed libcamera
+for art in camera speech; do
+	command -v "update-$art-tuning" > /dev/null || continue
+	melde camera 0 "fetching the $art tuning"
+	if a=$(https_proxy=$P "update-$art-tuning" 2>&1); then
+		printf '%s\n' "$a"
+		melde camera 100 "$art tuning is up to date"
+	else
+		printf '%s\n' "$a"
+		melde camera 100 "$(printf '%s\n' "$a" | tail -n 1)"
+		MANGEL="${MANGEL:+$MANGEL, }$art tuning missing or incomplete (on the phone: sudo update-$art-tuning)"
+	fi
+done
 
 # The person at the phone sees only the display: without a session on it the installation is not good, whatever apt says.
 # sitzung: is somebody logged in on the display (the automatic login; the login manager itself has the class greeter)?
