@@ -120,6 +120,8 @@ fi
 if [ "$UPGRADE" = yes ]; then
 	lauf upgrade -y --with-new-pkgs upgrade || MANGEL="apt-get upgrade failed"
 fi
+catalogue() { [ -e "$APTDIR/apt.conf.d/50appstream" ]; }
+HAD_CATALOGUE=; catalogue && HAD_CATALOGUE=yes
 PAKETE=()
 for a in $APPS; do PAKETE+=("$a"); done
 if [ -n "$DEBS" ]; then
@@ -143,6 +145,10 @@ if [ ${#PAKETE[@]} -gt 0 ] && ! lauf install -y --no-install-recommends install 
 	for x in "${PAKETE[@]}"; do
 		lauf install -y --no-install-recommends install "$x" || MANGEL="${MANGEL:+$MANGEL, }${x##*/} not installed"
 	done
+fi
+# appstream (comes with Discover) makes apt fetch the app catalogue: without this update Discover would find no apps
+if [ -z "$HAD_CATALOGUE" ] && catalogue; then
+	lauf update update || MANGEL="${MANGEL:+$MANGEL, }app catalogue not fetched"
 fi
 apt-get -q clean
 
