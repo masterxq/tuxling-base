@@ -9,6 +9,8 @@ configure)
 	if [ -d /run/systemd/system ]; then
 		systemctl daemon-reload || true
 		udevadm control --reload || true
+		# newest tuning of the cameras, in the background after apt
+		systemctl --no-block restart tuxling-camera-tuning.service || true
 	fi
 	;;
 esac

@@ -1,0 +1,286 @@
+#!/usr/bin/python3 -IS
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tuning of the OnePlus 6 cameras for libcamera (IPA vfe170), made on the phone from its Android.
+
+  sudo update-camera-tuning                 the newest script from the internet
+  sudo update-camera-tuning --script <file> a script from this phone
+  update-camera-tuning --after-apt          as started by tuxling-camera-tuning.service: waits for the end of apt
+
+The script is a project of its own (https://github.com/gosuperyolo/sdm845-camera-tuning). It reads the tuning files on
+the vendor partition of the Android slot and makes one file per camera. It is fetched for each run and not kept.
+
+It runs as a user without rights, without network, and sees of Android only the folder with the camera files, read-only.
+This program looks at the results and puts them into /var/lib/libcamera/ipa/vfe170; after an error the old file stays.
+Without the files the cameras work with neutral values. The proxy is taken from the environment (https_proxy).
+
+It runs with each installation of tuxling-enchilada, and once in the update after the first start through the installer.
+The exit code is 0 when the files of all cameras are there and current, else 1.
+"""
+
+import fcntl
+import os
+import re
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+URL = "https://raw.githubusercontent.com/gosuperyolo/sdm845-camera-tuning/main/camera-tuning.py"
+SENSORS = "imx519", "imx376", "imx371"
+OUTPUT = "/var/lib/libcamera/ipa/vfe170"
+# The files of libcamera itself: they tell the version of the format and the algorithms it knows
+INSTALLED = "/usr/share/libcamera/ipa/vfe170"
+PARTITION = "/dev/disk/by-partlabel/%s_%s"
+CAMERA_FILES = "lib/camera"
+LIMIT = 8 << 20
+AGAIN = "Try again later with: sudo update-camera-tuning"
+
+SANDBOX = """DynamicUser=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=yes
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@network-io
+SystemCallErrorNumber=EPERM
+MemoryMax=512M
+TasksMax=16
+LimitFSIZE=%d
+RuntimeMaxSec=120""" % LIMIT
+
+
+class Failed(Exception):
+    pass
+
+
+def running_slot(command_line="/proc/cmdline", partition=PARTITION, database="/run/udev/data"):
+    """The boot loader tells it on the command line, but not when it starts from the RAM, and the kernel cuts long
+    lines. Then it is the one marked as active in the partition table, when only one is."""
+    with open(command_line) as f:
+        found = re.search(r"\bandroidboot\.slot_suffix=_([ab])\b", f.read())
+    if found:
+        return found[1]
+    active = []
+    for slot in "ab":
+        try:
+            device = os.stat(partition % ("boot", slot)).st_rdev
+            with open("%s/b%d:%d" % (database, os.major(device), os.minor(device))) as f:
+                flags = re.search(r"^E:ID_PART_ENTRY_FLAGS=0x([0-9a-f]+)$", f.read(), re.M)
+        except OSError:
+            break
+        if flags and int(flags[1], 16) >> 50 & 1:
+            active.append(slot)
+    if len(active) != 1:
+        raise Failed("it is not known which slot Android is on")
+    return active[0]
+
+
+def wait_for_apt(lock="/var/lib/dpkg/lock-frontend", seconds=1800):
+    """The result has to fit libcamera, which may be renewed in the same run of apt. The lock is only looked at."""
+    end = time.monotonic() + seconds
+    with open(lock, "rb") as f:
+        while True:
+            asked = struct.pack("hhqqi4x", fcntl.F_RDLCK, os.SEEK_SET, 0, 0, 0)
+            if struct.unpack("hhqqi4x", fcntl.fcntl(f, fcntl.F_GETLK, asked))[0] == fcntl.F_UNLCK:
+                return
+            if time.monotonic() > end:
+                raise Failed("apt has not ended")
+            time.sleep(2)
+
+
+def fetch(url=URL, attempts=3):
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(3)
+        try:
+            with urllib.request.urlopen(url, timeout=20) as answer:
+                script = answer.read(LIMIT + 1)
+            break
+        except OSError as e:
+            error = getattr(e, "reason", None) or e
+    else:
+        raise Failed("the script cannot be fetched from %s (%s)" % (url.split("/")[2], error))
+    if len(script) > LIMIT or not script.strip():
+        raise Failed("what came from %s is not the script" % url)
+    return script
+
+
+def known(folder=INSTALLED):
+    """Version of the format and names of the algorithms of the installed libcamera"""
+    versions, names = set(), set()
+    for sensor in SENSORS:
+        try:
+            with open(os.path.join(folder, sensor + ".yaml"), encoding="utf-8") as f:
+                version, algorithms = contents(f.read())
+        except (OSError, Failed):
+            continue
+        versions.add(version)
+        names |= algorithms
+    if len(versions) != 1:
+        raise Failed("the installed libcamera does not support these cameras, update the system first")
+    return versions.pop(), names
+
+
+def contents(text):
+    version = re.findall(r"^version: *([0-9]+) *$", text, re.M)
+    names = re.findall(r"^  - ([A-Za-z0-9]+):", text, re.M)
+    if len(version) != 1 or not names:
+        raise Failed("not a tuning file")
+    return int(version[0]), set(names)
+
+
+def read_result(path):
+    """The script may have left anything there: only a file of plausible size and content is taken"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise Failed("the script made no file") from None
+    except OSError as e:
+        raise Failed("the script made no usable file (%s)" % e.strerror) from None
+    with open(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Failed("the script made no usable file")
+        data = f.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise Failed("the file is too large")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Failed("not a tuning file") from None
+
+
+def replace(path, content):
+    folder, name = os.path.split(path)
+    os.makedirs(folder, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".%s." % name, dir=folder)
+    try:
+        with open(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fchmod(f.fileno(), 0o644)
+            os.fsync(f.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+
+
+def take(results, output=OUTPUT, installed=INSTALLED):
+    """Puts the results in their place, returns the number of cameras without a current file"""
+    version, names = known(installed)
+    failed = 0
+    for sensor in SENSORS:
+        name = sensor + "-model.yaml"
+        path = os.path.join(output, name)
+        try:
+            text = read_result(os.path.join(results, name))
+            its_version, its_names = contents(text)
+            if its_version != version or its_names - names:
+                raise Failed("made for another version of libcamera, update the system first")
+            try:
+                with open(path, encoding="utf-8") as f:
+                    current = f.read() == text
+            except (OSError, UnicodeDecodeError):
+                current = False
+            if not current:
+                replace(path, text)
+            print("%s: %s" % (sensor, "is up to date" if current else "written"))
+        except (Failed, OSError) as e:
+            failed += 1
+            print("%s: %s, %s" % (sensor, e, "the old file stays" if os.path.exists(path)
+                                  else "the camera works with neutral colours"), file=sys.stderr)
+    return failed
+
+
+def run(script, camera_files, results):
+    command = ["systemd-run", "--quiet", "--collect", "--wait", "--pipe", "--service-type=exec",
+               "--unit=update-camera-tuning-%d" % os.getpid()]
+    for line in SANDBOX.splitlines():
+        command += ["-p", line]
+    # below /run/camera-tuning, because the places outside are closed to other users
+    command += ["-p", "BindReadOnlyPaths=%s:/run/camera-tuning/script.py" % script,
+                "-p", "BindReadOnlyPaths=%s:/run/camera-tuning/android" % camera_files,
+                "-p", "BindPaths=%s:/run/camera-tuning/results" % results,
+                "/usr/bin/python3", "-IS", "/run/camera-tuning/script.py", "/run/camera-tuning/android",
+                "/run/camera-tuning/results"]
+    p = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    # its own report only when something is missing: the paths in it mean nothing here
+    return p.returncode, re.sub(r"[^\n\x20-\x7e]", "?", p.stdout.decode("utf-8", "replace"))[-2000:].strip()
+
+
+def update(script):
+    android = PARTITION % ("vendor", {"a": "b", "b": "a"}[running_slot()])
+    if not os.path.exists(android):
+        raise Failed("the phone has no Android partition %s" % os.path.basename(android))
+    with tempfile.TemporaryDirectory(prefix="update-camera-tuning-", dir="/run") as work:
+        place, mounted, results = (os.path.join(work, x) for x in ("script.py", "android", "results"))
+        with open(place, "wb") as f:
+            f.write(script)
+        os.chmod(place, 0o644)
+        os.mkdir(mounted)
+        os.mkdir(results)
+        os.chmod(results, 0o777)
+        # noload: the journal would be played back even in a read-only mount, and Android checks the partition
+        p = subprocess.run(["mount", "-n", "-t", "ext4", "-o", "ro,noload,nosuid,nodev,noexec", android, mounted],
+                           stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if p.returncode:
+            raise Failed("the Android partition cannot be read (%s)" % p.stderr.strip())
+        try:
+            camera_files = os.path.join(mounted, CAMERA_FILES)
+            if not os.path.isdir(camera_files):
+                raise Failed("no camera files on the Android partition")
+            code, report = run(place, camera_files, results)
+        finally:
+            subprocess.run(["umount", "-n", mounted], check=True, stdin=subprocess.DEVNULL)
+        failed = take(results)
+        if (failed or code) and report:
+            print("report of the script:\n  " + report.replace("\n", "\n  "), file=sys.stderr)
+        return failed
+
+
+def main(args):
+    after_apt = args == ["--after-apt"]
+    if args and not after_apt and (len(args) != 2 or args[0] != "--script"):
+        print(__doc__.strip())
+        return 0 if args[0] in ("-h", "--help") else 2
+    if os.geteuid():
+        print("Root is needed: sudo update-camera-tuning", file=sys.stderr)
+        return 1
+    os.umask(0o022)
+    try:
+        if after_apt:
+            wait_for_apt()
+        if args and not after_apt:
+            with open(args[1], "rb") as f:
+                script = f.read()
+        else:
+            script = fetch()
+        failed = update(script)
+    except (Failed, OSError, subprocess.SubprocessError) as e:
+        print("Camera tuning not updated: %s. %s" % (e, AGAIN), file=sys.stderr)
+        return 1
+    if failed:
+        print("Camera tuning: %d of %d cameras without current values. The script takes only the camera files of the last "
+              "OxygenOS 11." % (failed, len(SENSORS)), file=sys.stderr)
+        return 1
+    print("Camera tuning is up to date.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
