@@ -1,0 +1,68 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Firmware of the camera processor of the OnePlus 6: copies firmware/CAMERA_ICP.elf from the vendor partition of the
+# Android on this phone to where droid-juicer puts the other firmware. droid-juicer does not know this file. Without it
+# the image processing engine (qcom-ipe) is missing and the cameras work without it, with less good pictures.
+#
+# Started by tuxling-camera-firmware.service as long as the file is missing. The driver gives up when it finds no
+# firmware; it is started again here, unless a camera is in use: then it finds the file at the next start of the phone.
+# Programs that know the cameras already go on without the engine until they are started again.
+set -u
+NAME=camera_icp.elf
+DEST=/usr/lib/firmware/updates/qcom/sdm845/oneplus6
+MOUNTED=${RUNTIME_DIRECTORY:?started by tuxling-camera-firmware.service}
+
+# The slot of Android first. The other one usually still holds the vendor partition of an older Android.
+fetch() {
+	android=$(/usr/lib/tuxling/slot-android status | sed -n 's/^slot \([ab]\): priority .*/\1/p')
+	for slot in $android a b; do
+		partition=/dev/disk/by-partlabel/vendor_$slot
+		[ -e "$partition" ] || continue
+		# noload: the journal would be played back even in a read-only mount, and Android checks the partition
+		mount -n -t ext4 -o ro,noload,nosuid,nodev,noexec "$partition" "$MOUNTED" || continue
+		copy "$MOUNTED/firmware/CAMERA_ICP.elf"
+		copied=$?
+		umount -n "$MOUNTED" || return 1
+		if [ $copied = 0 ]; then
+			echo "$NAME copied from vendor_$slot"
+			return 0
+		fi
+	done
+	echo "no firmware of the camera processor on the Android partitions, the cameras work without it" >&2
+	return 1
+}
+
+# Replaced as a whole: the phone may restart at any time
+copy() {
+	[ "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' ')" = 7f454c46 ] || return 1
+	mkdir -p "$DEST" && install -m 644 "$1" "$DEST/.$NAME.new" && sync "$DEST/.$NAME.new" \
+		&& mv "$DEST/.$NAME.new" "$DEST/$NAME" && sync "$DEST" && return 0
+	rm -f "$DEST/.$NAME.new"
+	return 1
+}
+
+# The interface to the camera sensors has got power only while a camera sends pictures. Whether its nodes are open tells
+# nothing: WirePlumber keeps them open all the time.
+camera_runs() {
+	grep -qx active /sys/bus/platform/devices/*.camss/power/runtime_status 2>/dev/null
+}
+
+start_driver() {
+	# waits for a module that is just being loaded; kernels without the driver are done here
+	modprobe -q qcom-ipe || return 0
+	for device in /sys/bus/platform/devices/*; do
+		tr '\0' '\n' 2>/dev/null < "$device/of_node/compatible" | grep -qx qcom,sdm845-ipe || continue
+		[ ! -e "$device/driver" ] || continue
+		if camera_runs; then
+			echo "a camera is in use, image processing engine available after the next start"
+		elif echo "${device##*/}" > /sys/bus/platform/drivers/qcom-ipe/bind; then
+			echo "image processing engine started"
+		else
+			echo "the image processing engine does not start" >&2
+		fi
+	done
+}
+
+fetch || exit 1
+start_driver
+exit 0

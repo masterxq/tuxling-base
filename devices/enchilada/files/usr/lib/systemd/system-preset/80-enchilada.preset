@@ -6,3 +6,5 @@ enable plasmalogin.service
 enable tuxling-installer-update.service
 # kernel on probation: confirmed after a successful start
 enable tuxling-kernel-boot-ok.service
+# firmware of the camera processor from the Android partitions, as long as it is missing
+enable tuxling-camera-firmware.service
