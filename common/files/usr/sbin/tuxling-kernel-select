@@ -33,6 +33,7 @@
 #   --installed <krel>   package installed: choose this image unless it is noted as failed
 #   --check-remove <krel>  package is being removed: stop if it runs, is current or good
 #   --boot-ok            start succeeded: probation over, a published kernel becomes good
+#   --not-started        exit code 0 if the chosen image has not been started yet (chosen after this start)
 #   --shutdown           clean shutdown before --boot-ok: give the try of this start back
 #   --notify             fallback message on the console, in /run/motd.d and as a notification
 #   --start              from the initramfs in the mounted root file system: count this start of a kernel on
@@ -42,7 +43,8 @@
 #                        running, the chosen and the good kernel always stay and count
 # Environment (tests on the PC): TUXLING_KERNEL_ROOT (prefix for /boot, /var, /usr/lib/modules, /run),
 #   TUXLING_KERNEL_SLOT, TUXLING_KERNEL_BOOTPART (file instead of boot_<s>), TUXLING_KERNEL_MISC (file instead of misc),
-#   TUXLING_KERNEL_RELEASE (instead of uname -r), TUXLING_KERNEL_DEVICE (instead of kernel-device), TUXLING_BOOTCTL.
+#   TUXLING_KERNEL_RELEASE (instead of uname -r), TUXLING_KERNEL_BOOT_ID, TUXLING_KERNEL_DEVICE (instead of
+#   kernel-device), TUXLING_BOOTCTL.
 set -u
 R=${TUXLING_KERNEL_ROOT:-}
 B=$R/boot/tuxling
@@ -57,6 +59,9 @@ say() { echo "$*"; }
 die() { echo "tuxling-kernel-select: $*" >&2; exit 1; }
 
 krel() { echo "${TUXLING_KERNEL_RELEASE:-$(uname -r)}"; }
+bootid() { echo "${TUXLING_KERNEL_BOOT_ID:-$(cat /proc/sys/kernel/random/boot_id)}"; }
+# the image was chosen after this start: it has not run yet, whatever its kernel release says
+ungestartet() { [ -f "$ST/chosen" ] && [ "$(cat "$ST/chosen")" = "$(bootid)" ]; }
 img() { echo "$B/boot-$1.img"; }
 ziel() { t=$(readlink "$B/$1" 2>/dev/null) || return 1; t=${t#boot-}; t=${t%.img}; echo "${t%.prev}"; }
 published() { [ -f "$MOD/$1/tuxling-release" ]; }
@@ -186,6 +191,7 @@ waehlen() {
 	schreiben "$f"
 	ln -sfn "boot-$k.img" "$B/current"
 	if [ "$(readlink "$B/good")" = "boot-$k.img" ]; then rm -f "$ST/pending"; else echo "$k $VERSUCHE 0" > "$ST/pending"; fi
+	bootid > "$ST/chosen"
 	counter_new || die "resetting the boot counter failed"
 	sync
 	say "Kernel $k written to boot_$(slot); it starts with the next reboot."
@@ -264,6 +270,9 @@ entfernen() {
 	k=$1
 	{ grep -qx "$k" "$ST/added" 2>/dev/null || grep -qx "$k" "$ST/saved" 2>/dev/null; } \
 		|| die "$k was not added with --add; remove its package instead"
+	if command -v dpkg >/dev/null 2>&1 && dpkg -S "/usr/lib/modules/$k" >/dev/null 2>&1; then
+		die "kernel $k belongs to a package; remove the package instead"
+	fi
 	pruefen_entfernen "$k"
 	rm -f "$(img "$k")"; rm -rf "${MOD:?}/$k"
 	for l in added saved; do [ ! -f "$ST/$l" ] || { grep -vx "$k" "$ST/$l" > "$ST/$l.neu"; mv "$ST/$l.neu" "$ST/$l"; }; done
@@ -293,6 +302,7 @@ installiert() {
 
 boot_ok() {
 	k=$(krel); c=$(ziel current) || return 0
+	! ungestartet || { say "Kernel $c starts with the next reboot, nothing to confirm yet."; return 0; }
 	[ "$c" = "$k" ] || { say "Kernel $c was chosen, but $k is running: the boot partition was written another way."; return 0; }
 	[ ! -f "$ST/pending" ] || say "Kernel $k started successfully."
 	if [ "$(readlink "$B/current")" = "boot-$k.img" ]; then
@@ -412,6 +422,7 @@ case "$1" in
 --installed) [ $# -ge 2 ] || die "--installed <kernel-release>"; sperre; installiert "$2" ;;
 --check-remove) [ $# -ge 2 ] || die "--check-remove <kernel-release>"; pruefen_entfernen "$2" ;;
 --boot-ok) sperre; boot_ok ;;
+--not-started) ungestartet ;;
 --shutdown) sperre; herunterfahren ;;   # ExecStop of tuxling-kernel-boot-ok.service, lisbon-markboot.service
 --notify) melden ;;
 --start) starten ;;
@@ -421,7 +432,7 @@ case "$1" in
 	anfang; bauen "$2"
 	[ "$(ziel current)" != "$2" ] || waehlen "$2" ;;
 --prune) aufraeumen ;;
--h|--help) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//' ;;
+-h|--help) sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//' ;;
 -*) die "unknown option $1 (--help)" ;;
 *) sperre; am_geraet || die "not running on the phone"
 	[ -f "$(img "$1")" ] || die "no kernel $1 in $B (tuxling-kernel-select --list)"
