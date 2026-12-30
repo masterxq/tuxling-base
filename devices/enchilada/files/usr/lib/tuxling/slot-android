@@ -1,0 +1,192 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Hands the next start of the OnePlus 6 over to Android on the other slot.
+
+  slot-android status    slots as the bootloader sees them, read-only
+  slot-android check     exit 0 if Android can be started, else the reason
+  slot-android switch    mark the running slot, the next start is Android (the caller restarts the phone)
+
+abl keeps the state of a slot in the attributes of the GPT entry boot_<slot>. A complete change of the slot also
+exchanges the type GUIDs of all partitions of both slots and the boot LUN of the UFS; an error there leaves no
+bootloader. This tool therefore writes only the attributes of boot_a and boot_b: the running slot becomes not bootable,
+the one of Android successful. At the next start abl sees the first, takes the other slot itself, as after failed
+starts, and restarts once. Android goes back with its boot control HAL, which sets the attributes of
+the running slot anew.
+
+Both copies of the table are checked before, saved below /var/lib/tuxling/slot, written (backup copy first) and read
+back. SLOT_TEST=<image of the LU> works on a file, SLOT_TEST_SUFFIX=a|b names the running slot.
+"""
+import glob
+import os
+import re
+import struct
+import sys
+import time
+import zlib
+
+BS = 4096
+ACTIVE, SUCCESS, UNBOOTABLE = 1 << 50, 1 << 54, 1 << 55
+SAVE = "/var/lib/tuxling/slot"
+TEST = os.environ.get("SLOT_TEST")
+
+
+class Refused(Exception):
+    pass
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def partition(name):
+    for u in glob.glob("/sys/class/block/*/uevent"):
+        if f"\nPARTNAME={name}\n" in "\n" + read(u):
+            return os.path.dirname(u)
+    raise Refused(f"no partition {name}")
+
+
+class Table:
+    """One LU: both copies of the GPT."""
+
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_RDWR if "switch" in sys.argv else os.O_RDONLY)
+        self.last = os.lseek(self.fd, 0, os.SEEK_END) // BS - 1
+        self.head = {lba: self._head(lba) for lba in (1, self.last)}
+        a, b = self.head[1], self.head[self.last]
+        if a["alt"] != self.last or b["alt"] != 1 or a["num"] != b["num"] or a["size"] != b["size"]:
+            raise Refused("the two copies of the partition table do not belong together")
+        if a["entries"] != b["entries"]:
+            raise Refused("the two copies of the partition table differ")
+        self.entries = bytearray(a["entries"])
+        self.size = a["size"]
+
+    def _head(self, lba):
+        raw = os.pread(self.fd, BS, lba * BS)
+        sig, _, hsize, crc, _, my, alt, _, _, _, elba, num, size, ecrc = struct.unpack_from("<8sIIIIQQQQ16sQIII", raw)
+        if sig != b"EFI PART" or my != lba or not 92 <= hsize <= 512 or size != 128 or not 0 < num <= 256:
+            raise Refused(f"no valid partition table in block {lba}")
+        if zlib.crc32(raw[:16] + bytes(4) + raw[20:hsize]) != crc:
+            raise Refused(f"checksum of the partition table header in block {lba} is wrong")
+        n = -(-num * size // BS) * BS
+        block = os.pread(self.fd, n, elba * BS)
+        if zlib.crc32(block[:num * size]) != ecrc:
+            raise Refused(f"checksum of the partition entries of block {lba} is wrong")
+        return {"raw": raw, "hsize": hsize, "alt": alt, "elba": elba, "num": num, "size": size, "block": block,
+                "entries": block[:num * size]}
+
+    def offset(self, name):
+        found = [o for o in range(0, len(self.entries), self.size)
+                 if self.entries[o + 56:o + 128].decode("utf-16-le", "replace").split("\0")[0] == name]
+        if len(found) != 1:
+            raise Refused(f"{len(found)} entries {name} in the partition table")
+        return found[0] + 48
+
+    def attr(self, name):
+        return struct.unpack_from("<Q", self.entries, self.offset(name))[0]
+
+    def set_attr(self, name, value):
+        struct.pack_into("<Q", self.entries, self.offset(name), value)
+
+    def save(self):
+        os.makedirs(SAVE, exist_ok=True)
+        p = f"{SAVE}/gpt-{time.strftime('%Y%m%d-%H%M%S')}.bin"
+        with open(p, "wb") as f:
+            for lba in (1, self.last):
+                f.write(self.head[lba]["raw"] + self.head[lba]["block"])
+            f.flush()
+            os.fsync(f.fileno())
+        for old in sorted(glob.glob(SAVE + "/gpt-*.bin"))[:-5]:
+            os.unlink(old)
+        return p
+
+    def _put(self, lba, entries):
+        h = self.head[lba]
+        block = entries + h["block"][len(entries):]
+        raw = bytearray(h["raw"])
+        struct.pack_into("<I", raw, 88, zlib.crc32(entries))
+        struct.pack_into("<I", raw, 16, 0)
+        struct.pack_into("<I", raw, 16, zlib.crc32(raw[:h["hsize"]]))
+        for data, at in ((block, h["elba"]), (bytes(raw), lba)):
+            if os.pwrite(self.fd, data, at * BS) != len(data):
+                raise OSError("short write")
+        os.fsync(self.fd)
+
+    def write(self):
+        new = bytes(self.entries)
+        try:
+            for lba in (self.last, 1):
+                self._put(lba, new)
+                if self._head(lba)["entries"] != new:
+                    raise OSError("read back differently")
+        except (OSError, Refused) as e:
+            for lba in (self.last, 1):
+                self._put(lba, self.head[lba]["entries"])
+            raise Refused(f"write failed ({e}), the old table is back") from e
+
+
+def state():
+    if TEST:
+        t, suffix = Table(TEST), os.environ.get("SLOT_TEST_SUFFIX", "")
+    else:
+        # the LU of a partition is the folder above it
+        t = Table("/dev/" + os.path.basename(os.path.dirname(os.path.realpath(partition("boot_a")))))
+        m = re.search(r"androidboot\.slot_suffix=_([ab])\b", read("/proc/cmdline"))
+        suffix = m.group(1) if m else ""
+    active = [s for s in "ab" if t.attr("boot_" + s) & ACTIVE]
+    if len(active) != 1:
+        raise Refused("the partition table names no single active slot")
+    # abl appends the slot last, a long command line can lose it
+    if suffix and suffix != active[0]:
+        raise Refused(f"slot {suffix} is running, but slot {active[0]} is active: restart first")
+    return t, active[0], "b" if active[0] == "a" else "a"
+
+
+def android_there(slot):
+    """An Android that can start: its boot image on the slot, a file system in userdata."""
+    if TEST:
+        return
+    with open("/dev/" + os.path.basename(partition("boot_" + slot)), "rb") as f:
+        head = f.read(BS)
+    if head[:8] != b"ANDROID!" or b"androidboot.hardware=qcom" not in head:
+        raise Refused(f"no Android on slot {slot}")
+    with open("/dev/" + os.path.basename(partition("userdata")), "rb") as f:
+        head = f.read(BS)
+    if head[1080:1082] != b"\x53\xef" and head[1024:1028] != b"\x10\x20\xf5\xf2":
+        raise Refused("the storage of Android (userdata) has no file system, it would not start")
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) == 2 else ""
+    if cmd not in ("status", "check", "switch"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    t, here, other = state()
+    if cmd == "status":
+        for s in "ab":
+            a = t.attr("boot_" + s)
+            print(f"slot {s}: {'running, ' if s == here else ''}priority {a >> 48 & 3}, tries {a >> 51 & 7}, "
+                  f"successful {a >> 54 & 1}, unbootable {a >> 55 & 1}")
+        return 0
+    android_there(other)
+    if cmd == "check":
+        print(f"slot {other}")
+        return 0
+    saved = t.save()
+    mine, theirs = "boot_" + here, "boot_" + other
+    t.set_attr(mine, t.attr(mine) & ~SUCCESS | UNBOOTABLE)
+    t.set_attr(theirs, t.attr(theirs) & ~UNBOOTABLE | SUCCESS)
+    t.write()
+    print(f"next start: Android on slot {other} (table before: {saved})")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (Refused, OSError) as e:
+        print(f"slot-android: {e}", file=sys.stderr)
+        sys.exit(1)

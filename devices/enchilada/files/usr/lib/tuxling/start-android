@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# "Start Android" (app overview): after a question, tuxling-start-android.service hands the next start over to Android
+# on the other slot and restarts. Way back from Android: the app "Start Linux".
+UNIT=tuxling-start-android.service
+TITLE="Start Android"
+
+if ! why=$(systemctl start tuxling-start-android-check.service 2>&1); then
+	kdialog --title "$TITLE" --error "Android cannot be started. $(cat /run/tuxling-start-android.log 2>/dev/null || echo "$why")"
+	exit 1
+fi
+kdialog --title "$TITLE" --warningcontinuecancel \
+	"The phone restarts into Android; open applications are closed.
+Back to Linux: the app \"Start Linux\" in Android. It needs root there; without it only a PC with fastboot can change back." \
+	--continue-label "Restart" --cancel-label "Cancel" || exit 0
+if why=$(systemctl start "$UNIT" 2>&1); then
+	kdialog --title "$TITLE" --passivepopup "The phone restarts into Android …" 10
+	exit 0
+fi
+kdialog --title "$TITLE" --error "Android was not selected, no restart. $(cat /run/tuxling-start-android.log 2>/dev/null || echo "$why")"
+exit 1
