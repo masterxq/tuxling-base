@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# As soon as the EEPROM of a camera module can be read (at24, a module), export its calibration for libcamera.
+ACTION=="add", SUBSYSTEM=="nvmem", DRIVERS=="at24", TAG+="systemd", ENV{SYSTEMD_WANTS}+="tuxling-camera-calibration@%k.service"

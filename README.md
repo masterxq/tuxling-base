@@ -10,7 +10,7 @@ OnePlus 6 ("enchilada").
 | `tuxling-fingerprint` | phones with a fingerprint sensor: PAM rules of lock screen and administrator prompts, comparison of the finger lists |
 | `tuxling-lisbon` | Moto G60s: start profiles and themes, sound, modem, GNSS, fingerprint, camera, sensors |
 | `tuxling-gnss-qcom` | On-demand GNSS receiver and orbit downloader for Qualcomm phones, selected by enchilada |
-| `tuxling-enchilada` | OnePlus 6: sound, sensors, fingerprint, SIM slot, firmware, start picture and charger mode in the initramfs |
+| `tuxling-enchilada` | OnePlus 6: sound, sensors, fingerprint, SIM slot, firmware, calibration of the camera modules (from their EEPROMs at the start), start picture and charger mode in the initramfs |
 
 The packages also carry the package selection of the system: `tuxling-common` depends on the packages of the common
 lists (`common/pakete/`), `tuxling-<device>` on `tuxling-common` of the same version and on the packages of its device.
