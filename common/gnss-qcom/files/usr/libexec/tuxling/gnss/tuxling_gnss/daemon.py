@@ -20,7 +20,8 @@ log = logging.getLogger("gnss")
 MAX_CLIENTS = 8
 MAX_BACKLOG = 65536
 TICK = 1
-BLOCK_INTERVAL = 2
+BLOCK_INTERVAL = 1
+SLEEP_TIMEOUT = 4             # the phone does not wait longer for the receiver
 ALIVE_TIMEOUT = 8             # ModemManager accepted the session, but the receiver says nothing
 SILENCE_TIMEOUT = 30
 DIRECT_SILENCE = 5
@@ -35,7 +36,7 @@ RETRIES = (2, 4, 8, 15, 30)
 XTRA_TRIES = 3
 ASSIST_TRIES = 3             # until the modem asks again
 
-Paths = collections.namedtuple("Paths", "marker status position cache request")
+Paths = collections.namedtuple("Paths", "marker status position cache request sleep")
 
 
 class Restart(Exception):
@@ -103,7 +104,12 @@ class Service:
         return time.monotonic()
 
     def _blocked(self):
-        return rfkill_blocked() or any(os.path.exists(p) for p in self.settings.block_files)
+        """Why the receiver has to stay off, or None."""
+        if os.path.exists(self.paths.sleep):
+            return "the phone goes to sleep"
+        if rfkill_blocked() or any(os.path.exists(p) for p in self.settings.block_files):
+            return "location is switched off"
+        return None
 
     # Clients
 
@@ -216,7 +222,7 @@ class Service:
                 if idle is not None and idle >= self.settings.linger:
                     break
                 if off and receiver is not None:
-                    log.info("location is switched off")
+                    log.info("receiver off: %s", off)
                     await self._cancel(receiver)
                     receiver = None
                 if not off and receiver is None and self.clients:
@@ -550,6 +556,26 @@ class Service:
             log.warning("status not written: %s", error.strerror)
 
 
+def prepare_sleep(paths, timeout=SLEEP_TIMEOUT):
+    """Keep the receiver off until the marker is gone; return once it is off.
+
+    The modem would go on reporting every second and keep waking the phone.
+    """
+    assist.write_atomic(paths.sleep, b"", 0o644)
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            with open(paths.status, encoding="ascii") as file:
+                if json.load(file)["state"] in ("idle", "blocked"):
+                    return True
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError, KeyError):
+            pass
+        time.sleep(0.05)
+    return False
+
+
 def activated_socket():
     if os.environ.get("LISTEN_PID") != str(os.getpid()) or os.environ.get("LISTEN_FDS") != "1":
         raise SystemExit("start this service through its socket unit")
@@ -571,10 +597,18 @@ async def serve(service, listener):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
-    runtime, state = os.environ["RUNTIME_DIRECTORY"], os.environ["STATE_DIRECTORY"]
+    runtime, state = os.environ["RUNTIME_DIRECTORY"], os.environ.get("STATE_DIRECTORY", "")
     paths = Paths(os.path.join(runtime, "modemmanager-session"), os.path.join(runtime, "status.json"),
-                  os.path.join(state, "position.json"), os.environ["XTRA_CACHE"],
-                  os.path.join(runtime, "xtra-request"))
+                  os.path.join(state, "position.json"), os.environ.get("XTRA_CACHE", ""),
+                  os.path.join(runtime, "xtra-request"), os.path.join(runtime, "sleep"))
+    if sys.argv[1:] == ["--sleep"]:
+        if not prepare_sleep(paths):
+            log.warning("the receiver is still on")
+        return 0
+    if sys.argv[1:] == ["--wake"]:
+        if os.path.exists(paths.sleep):
+            os.unlink(paths.sleep)
+        return 0
     bus = modem.Bus()
     try:
         if modem.release(bus, paths.marker):

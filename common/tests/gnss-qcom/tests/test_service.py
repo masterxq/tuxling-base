@@ -44,13 +44,16 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
 
     def start(self, **changes):
         paths = daemon.Paths(*(os.path.join(self.directory, n)
-                               for n in ("marker", "status", "position", "cache", "request")))
+                               for n in ("marker", "status", "position", "cache", "request", "sleep")))
         self.service = daemon.Service(fakes.settings(**changes), paths, self.bus, self.modem.socket,
-                                      self.clock, lambda: self.off)
+                                      self.clock, self.blocked)
         listener = socket.socket(socket.AF_UNIX)
         listener.bind(self.path)
         listener.listen()
         self.task = asyncio.create_task(daemon.serve(self.service, listener))
+
+    def blocked(self):
+        return "location is switched off" if self.off else self.service._blocked()
 
     async def connect(self):
         reader, writer = await asyncio.open_unix_connection(self.path)
@@ -159,6 +162,27 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(reader.at_eof())
         self.off = False
         await self.until(lambda: self.bus.enabled == 4)
+
+    async def test_receiver_is_off_while_the_phone_sleeps(self):
+        self.start(owner="direct")
+        reader, _writer = await self.connect()
+        await self.running()
+        self.service._write_status()
+        self.assertTrue(await asyncio.to_thread(daemon.prepare_sleep, self.service.paths, 3))
+        self.assertFalse(self.modem.running)
+        await asyncio.sleep(0.2)
+        self.assertFalse(self.modem.running)
+        self.assertFalse(reader.at_eof())
+        os.unlink(self.service.paths.sleep)
+        await self.until(lambda: self.modem.running)
+        await self.until(lambda: self.modem.ids().count(loc.INJECT_TIME) == 2)
+
+    async def test_sleep_does_not_wait_for_a_service_that_hangs_or_never_ran(self):
+        paths = daemon.Paths(*(os.path.join(self.directory, n) for n in "abcdef"))
+        self.assertTrue(daemon.prepare_sleep(paths, 0.2))
+        with open(paths.status, "w") as file:
+            json.dump({"state": "running"}, file)
+        self.assertFalse(daemon.prepare_sleep(paths, 0.2))
 
     async def test_stop_switches_the_receiver_off(self):
         self.start()
