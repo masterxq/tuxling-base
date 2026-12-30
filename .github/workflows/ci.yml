@@ -34,6 +34,8 @@ jobs:
         run: |
           python3 devices/enchilada/test/camera-calibration-test.py
           python3 devices/enchilada/test/update-camera-tuning-test.py
+      - name: Camera tuning (Moto G60s)
+        run: python3 devices/lisbon/test/update-camera-tuning-test.py
       - name: Build
         id: build
         run: |
