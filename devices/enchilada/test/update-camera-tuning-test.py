@@ -9,6 +9,7 @@ import importlib.util
 import io
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -110,6 +111,22 @@ class Slot(Case):
             uct.running_slot(self.at("cmdline"), self.at("%s_%s"), self.at("db"))
         os.unlink(self.at("boot_b"))
         self.assertEqual(uct.running_slot(self.at("cmdline"), self.at("%s_%s"), self.at("db")), "a")
+
+
+class Apt(Case):
+    def test_waits_for_the_lock(self):
+        self.write("lock", "")
+        uct.wait_for_apt(self.at("lock"), 0)
+        code = ("import fcntl,sys; f=open(sys.argv[1],'r+'); fcntl.lockf(f,fcntl.LOCK_EX); print(flush=True); "
+                "sys.stdin.read()")
+        with subprocess.Popen([sys.executable, "-c", code, self.at("lock")], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as p:
+            p.stdout.readline()
+            with self.assertRaises(uct.Failed):
+                uct.wait_for_apt(self.at("lock"), 0)
+            p.stdin.close()
+            p.wait(10)
+        uct.wait_for_apt(self.at("lock"), 0)
 
 
 class Download(unittest.TestCase):

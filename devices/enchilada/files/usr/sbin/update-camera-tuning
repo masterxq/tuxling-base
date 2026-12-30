@@ -4,6 +4,7 @@
 
   sudo update-camera-tuning                 the newest script from the internet
   sudo update-camera-tuning --script <file> a script from this phone
+  update-camera-tuning --after-apt          as started by tuxling-camera-tuning.service: waits for the end of apt
 
 The script is a project of its own (https://github.com/gosuperyolo/sdm845-camera-tuning). It reads the tuning files on
 the vendor partition of the Android slot and makes one file per camera. It is fetched for each run and not kept.
@@ -12,12 +13,15 @@ It runs as a user without rights, without network, and sees of Android only the 
 This program looks at the results and puts them into /var/lib/libcamera/ipa/vfe170; after an error the old file stays.
 Without the files the cameras work with neutral values. The proxy is taken from the environment (https_proxy).
 
+It runs with each installation of tuxling-enchilada, and once in the update after the first start through the installer.
 The exit code is 0 when the files of all cameras are there and current, else 1.
 """
 
+import fcntl
 import os
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -84,6 +88,19 @@ def running_slot(command_line="/proc/cmdline", partition=PARTITION, database="/r
     if len(active) != 1:
         raise Failed("it is not known which slot Android is on")
     return active[0]
+
+
+def wait_for_apt(lock="/var/lib/dpkg/lock-frontend", seconds=1800):
+    """The result has to fit libcamera, which may be renewed in the same run of apt. The lock is only looked at."""
+    end = time.monotonic() + seconds
+    with open(lock, "rb") as f:
+        while True:
+            asked = struct.pack("hhqqi4x", fcntl.F_RDLCK, os.SEEK_SET, 0, 0, 0)
+            if struct.unpack("hhqqi4x", fcntl.fcntl(f, fcntl.F_GETLK, asked))[0] == fcntl.F_UNLCK:
+                return
+            if time.monotonic() > end:
+                raise Failed("apt has not ended")
+            time.sleep(2)
 
 
 def fetch(url=URL, attempts=3):
@@ -237,7 +254,8 @@ def update(script):
 
 
 def main(args):
-    if args and (len(args) != 2 or args[0] != "--script"):
+    after_apt = args == ["--after-apt"]
+    if args and not after_apt and (len(args) != 2 or args[0] != "--script"):
         print(__doc__.strip())
         return 0 if args[0] in ("-h", "--help") else 2
     if os.geteuid():
@@ -245,7 +263,9 @@ def main(args):
         return 1
     os.umask(0o022)
     try:
-        if args:
+        if after_apt:
+            wait_for_apt()
+        if args and not after_apt:
             with open(args[1], "rb") as f:
                 script = f.read()
         else:
