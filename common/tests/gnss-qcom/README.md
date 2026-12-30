@@ -3,7 +3,7 @@
 GNSS service for phones whose receiver is part of a Qualcomm modem. It gives GeoClue the positions as NMEA over a
 Unix socket and supplies the receiver with time, a rough position and predicted orbits (XTRA).
 
-A further device with such a modem needs a profile only. A device without a receiver installs no profile.
+The first matching device tree compatible selects a profile under /usr/share/tuxling/gnss/. The OnePlus 6 uses direct QMI for accuracy estimates and stops one second after the last client disconnects. A device without a receiver installs no profile.
 
 ## Behaviour
 

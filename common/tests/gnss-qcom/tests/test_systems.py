@@ -14,3 +14,24 @@ class Systems(unittest.TestCase):
         result = parse_satellites(SimpleNamespace(tlvs={16: data}))
         self.assertEqual(result['BeiDou'], {'visible': 3, 'received': 2})
         self.assertEqual(result['QZSS'], {'visible': 1, 'received': 1})
+
+
+class Profiles(unittest.TestCase):
+    def test_device_and_admin(self):
+        import tempfile
+        from pathlib import Path
+        from tuxling_gnss import config
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            node = root / "compatible"
+            (root / "profile.conf").write_text("[receiver]\nlinger = 9\n")
+            (root / "oneplus,enchilada.conf").write_text("[receiver]\nowner = direct\n")
+            (root / "qcom,sdm845.conf").write_text("[receiver]\nowner = modemmanager\n")
+            self.assertEqual(config.load(list(config.profiles(root, node))[:-1]).owner, "auto")
+            node.write_bytes(b"../bad\0oneplus,enchilada\0qcom,sdm845\0")
+            paths = list(config.profiles(root, node))
+            self.assertEqual(config.load(paths[:-1]).owner, "direct")
+            self.assertEqual(config.load(paths[:-1]).linger, 9)
+            paths[-1] = root / "admin.conf"
+            paths[-1].write_text("[receiver]\nowner = auto\n")
+            self.assertEqual(config.load(paths).owner, "auto")
