@@ -2,6 +2,10 @@
 Description=GNSS receiver of the Qualcomm modem
 Requires=tuxling-gnss.socket
 After=tuxling-gnss.socket ModemManager.service dbus.socket
+# Every short use is a start, with a profile that stops the receiver after a second up to one every two seconds. The
+# default limit of 5 in 10 s would then switch the socket off for good. A service that fails at once still hits this one.
+StartLimitIntervalSec=60
+StartLimitBurst=30
 
 [Service]
 Type=exec
