@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""update-camera-tuning: files from the logical partitions, and what is taken from the results of the script"""
+"""update-camera-tuning, update-speech-tuning: files from the logical partitions, and what is taken from the results of the script"""
 
 import contextlib
 import importlib.machinery
@@ -15,6 +15,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
+import zlib
 
 sys.dont_write_bytecode = True
 PROGRAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../files/usr/sbin/update-camera-tuning")
@@ -42,6 +44,9 @@ class Results(Case):
     def setUp(self):
         super().setUp()
         self.write("ipa.so", b"\0Agc\0Awb\0Af\0")
+        patch = unittest.mock.patch.object(uct, "IPA", self.at("ipa.so"))
+        patch.start()
+        self.addCleanup(patch.stop)
         for sensor in uct.SENSORS:
             self.write("results/%s.yaml" % sensor, GOOD)
         self.write("results/reference.json", REFERENCE)
@@ -49,7 +54,7 @@ class Results(Case):
     def take(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            missing, new = uct.take(self.at("results"), self.at("output"), self.at("ipa.so"))
+            missing, new = uct.take(uct.KINDS["camera"], self.at("results"), self.at("output"))
         return missing, new, out.getvalue()
 
     def test_written_then_current(self):
@@ -91,8 +96,22 @@ class Results(Case):
         self.assertFalse(os.path.exists(self.at("output/ov16a1q.yaml")))
 
     def test_libcamera_without_these_cameras(self):
-        with self.assertRaises(uct.Failed):
-            uct.take(self.at("results"), self.at("output"), self.at("nothing"))
+        os.unlink(self.at("ipa.so"))
+        self.assertEqual(self.take()[0], [x + ".yaml" for x in uct.SENSORS])
+
+
+class Speech(Case):
+    def test_only_a_complete_file(self):
+        rest = bytes(range(200))
+        good = struct.pack("<8sHHII", b"LSPRACHE", 2, 0x60, 20 + len(rest), zlib.crc32(rest)) + rest
+        for data, taken in ((good[:-1], False), (good.replace(b"\x02", b"\x03", 1), False), (b"", False), (good, True),
+                            (good[:-1] + b"x", False)):
+            self.write("results/parameter.bin", data)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                missing, new = uct.take(uct.KINDS["speech"], self.at("results"), self.at("output"))
+            self.assertEqual((not missing, new), (taken, ["parameter.bin"] if taken else []))
+        with open(self.at("output/parameter.bin"), "rb") as f:
+            self.assertEqual(f.read(), good)
 
 
 def metadata(parts):
@@ -110,6 +129,8 @@ class Android(Case):
         self.write("tree/lib64/mot_lisbon_a_tuning.so", b"library \0\xff")
         self.write("tree/lib64/libCamera_motlisbona_Preview.so", b"tables")
         self.write("tree/lib64/libother.so", b"other")
+        self.write("tree/lib64/hw/audio.primary.mt6785.so", b"names")
+        self.write("tree/etc/audio_param/Speech_ParamUnitDesc.xml", b"<x/>")
         os.symlink("libother.so", self.at("tree/lib64/libCamera_motlisbonlink.so"))
         subprocess.run(["mkfs.ext4", "-q", "-d", self.at("tree"), self.at("ext4"), "4M"], check=True)
         with open(self.at("ext4"), "rb") as f:
@@ -123,9 +144,15 @@ class Android(Case):
         self.write("super", bytes(super_))
         self.assertEqual(uct.vendor_partitions(self.at("super")), [1 << 20])
         os.mkdir(self.at("out"))
-        self.assertEqual(uct.copy_libraries(self.at("super"), self.at("out")), 2)
+        folders = uct.copy_files(uct.KINDS["camera"], self.at("super"), self.at("out"))
+        self.assertEqual(folders, [self.at("out/0")])
+        self.assertEqual(len(os.listdir(folders[0])), 2)
         with open(self.at("out/0/mot_lisbon_a_tuning.so"), "rb") as f:
             self.assertEqual(f.read(), b"library \0\xff")
+
+        os.mkdir(self.at("speech"))
+        folders = uct.copy_files(uct.KINDS["speech"], self.at("super"), self.at("speech"))
+        self.assertEqual(sorted(os.listdir(folders[0])), ["Speech_ParamUnitDesc.xml", "audio.primary.mt6785.so"])
 
     def test_no_metadata(self):
         self.write("super", bytes(1 << 16))
