@@ -5,7 +5,8 @@
  *
  *  - hwbinder side: context manager of /dev/hwbinder (minimal IServiceManager: add/get/getTransport) and client
  *    of android.hardware.biometrics.fingerprint@2.1::IBiometricsFingerprint (public AOSP interface).
- *  - Linux side: AF_UNIX SOCK_SEQPACKET socket, one client at a time (the libfprint driver "lisbonfpc").
+ *  - Linux side: two AF_UNIX SOCK_SEQPACKET sockets: one with one client at a time (the libfprint driver
+ *    "lisbonfpc"), and one for keyhold, whose backend android-tee opens keys with a finger.
  *
  * Socket protocol (one ASCII message per packet, no newline, version 1):
  *   HELLO          -> OK 1 <enroll stages> | ERR unavailable
@@ -16,6 +17,12 @@
  *   CANCEL         -> no answer of its own; a running ENROLL/IDENTIFY ends with ERR canceled
  * One operation at a time; a request while one runs gets ERR busy. A request that comes while an answered
  * operation still waits for the HAL to confirm its cancellation (a rejected finger) is held and served then.
+ *
+ * Socket for keyhold (several connections; docs/android-tee.md of keyhold):
+ *   STATE            -> OK <authenticator id> [<finger id> ...] | ERR unavailable        (from memory, at any time)
+ *   AUTH <challenge> -> TOUCH, NOMATCH ... then MATCH <hardware authentication token, hex> | END <reason>
+ * AUTH ends with its connection. libfprint always goes first: its request interrupts an AUTH, and an AUTH that does
+ * not get the sensor within GUEST_WAIT seconds, or not back, ends with END busy.
  *
  * While the HAL runs, the bridge keeps wakeup_enable of the sensor (kernel driver lisbon-fpc) set, so a touch can wake
  * the system from sleep: during an identification, and also without one (the HAL then waits for gestures), when the
@@ -31,13 +38,14 @@
  * the socket is root-only.
  *
  * Nothing biometric passes through here: the HAL keeps the templates sealed by the TEE in its store directory,
- * the bridge only sees finger ids and status codes. Tokens are never logged.
+ * the bridge only sees finger ids, status codes and tokens. A token counts for the one challenge it was asked for and
+ * goes only to the connection that asked. Tokens are never logged.
  *
  * Threads: the looper thread serves the service manager role and receives the HAL callbacks, which it forwards
  * through a pipe. The main thread owns the socket and makes all HAL calls. (A HAL call from the looper thread
  * would deadlock against a HAL that registers its second service at the same moment.)
  *
- * Usage: lisbon-fpc-bridge serve [SOCKET]          (inside the runtime root, /dev/hwbinder present)
+ * Usage: lisbon-fpc-bridge serve [SOCKET [SOCKET-FOR-KEYHOLD]]   (inside the runtime root, /dev/hwbinder present)
  *        lisbon-fpc-bridge client SOCKET COMMAND   (test client: prints the answers up to the final one)
  */
 #define _GNU_SOURCE
@@ -65,9 +73,13 @@
 
 #define BINDER_DEV "/dev/hwbinder"
 #define SOCK_DEFAULT "/run/lisbon-fpc/bridge.sock"
+#define GUEST_SOCK_DEFAULT "/run/lisbon-fpc/keyhold.sock"
 #define PROP_READY "/run/lisbon-props/hwservicemanager.ready"
 #define MAP_SIZE (256 * 1024)
 #define MSG_MAX 512
+#define GUESTS 4
+#define GUEST_WAIT 2		/* seconds */
+#define FINGERS 16
 
 #define MANAGER "android.hidl.manager@1.0::IServiceManager"
 #define MANAGER_V12 "android.hidl.manager@1.2::IServiceManager"
@@ -106,14 +118,25 @@ enum { CB_ENROLL = 1, CB_ACQUIRED, CB_AUTH, CB_ERROR, CB_REMOVED, CB_ENUMERATE }
 enum { FPE_HW = 1, FPE_UNABLE, FPE_TIMEOUT, FPE_NOSPACE, FPE_CANCELED, FPE_UNABLE_REMOVE, FPE_LOCKOUT,
        FPE_VENDOR };
 
-enum op { OP_IDLE, OP_ENROLL, OP_AUTH, OP_ENUM, OP_REMOVE };
-static const char *const op_name[] = { "idle", "enroll", "identify", "list", "delete" };
+enum op { OP_IDLE, OP_ENROLL, OP_AUTH, OP_ENUM, OP_REMOVE, OP_STATE, OP_GUEST };
+static const char *const op_name[] = { "idle", "enroll", "identify", "list", "delete", "state", "keyhold" };
 
 enum { EV_CALLBACK, EV_REGISTERED, EV_DIED };
 struct event {
 	uint32_t kind;
 	uint32_t code;
 	uint32_t v[3];
+	bool has_token;
+	uint8_t token[AUTH_TOKEN_SIZE];
+};
+
+/* a connection of keyhold */
+struct guest {
+	int fd;			/* -1: free */
+	bool state;		/* waits for the answer to STATE */
+	bool auth;		/* AUTH, waiting for the sensor or using it (st.guest) */
+	uint64_t challenge;
+	time_t deadline;	/* until when AUTH waits for the sensor */
 };
 
 struct parcel_string {
@@ -137,7 +160,7 @@ static struct state {
 	int client;
 	enum op op;
 	bool cancel_sent;	/* cancel() issued, onError(CANCELED) expected */
-	bool answered;		/* the client already got the final answer of this op */
+	bool answered;		/* the client already got the final answer of this op, or has no part in it */
 	bool challenge_open;	/* preEnroll done, postEnroll pending */
 	bool credential;	/* gatekeeper one-time credential exists */
 	time_t deadline;	/* CLOCK_MONOTONIC seconds, 0 = none */
@@ -145,12 +168,20 @@ static struct state {
 	char pending[MSG_MAX];	/* request held until the answered operation ends, "" = none */
 	char list[MSG_MAX];
 	size_t list_len;
+	/* what STATE tells; every change of the fingers goes through the bridge */
+	bool refresh;		/* has to be read from the HAL again */
+	bool known;
+	uint64_t authenticator;
+	uint32_t finger[FINGERS];
+	unsigned int fingers;
+	struct guest *guest;	/* whose AUTH the HAL works on, NULL: none any more */
 	/* waiting for a reply of the HAL */
 	bool got_reply;
 	int reply_err;
 	uint8_t reply[64];
 	size_t reply_size;
 } st = { .client = -1 };
+static struct guest guests[GUESTS] = { [0 ... GUESTS - 1] = { .fd = -1 } };
 
 static void logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void logmsg(const char *fmt, ...)
@@ -192,6 +223,12 @@ static int bwr(const void *send, size_t size, void *rbuf, size_t *rlen)
 		*rlen = io.read_consumed;
 	return 0;
 }
+
+/* what test/bridge-sim.c replaces (BRIDGE_TEST) */
+static int hal_call(uint32_t code, const void *args, size_t argsize, const binder_size_t *offs, size_t noffs,
+		    binder_size_t buffers, void *result, size_t rsize);
+static int gatekeeper(const char *mode, uint64_t challenge, uint8_t token[AUTH_TOKEN_SIZE]);
+static int binder_start(void);
 
 static int bc(uint32_t code, const void *data, size_t size)
 {
@@ -376,7 +413,25 @@ static void callback_event(const struct binder_transaction_data *tx)
 		return;
 	avail = tx->data_size - header - 8;
 	memcpy(ev.v, d + header + 8, avail < sizeof(ev.v) ? avail : sizeof(ev.v));
+	/* a match brings the token as the only buffer of that size */
+	if (tx->code == CB_AUTH && mapped(tx->data.ptr.offsets, tx->offsets_size)) {
+		const binder_size_t *offs = (const void *)(uintptr_t)tx->data.ptr.offsets;
+
+		for (size_t i = 0; i < tx->offsets_size / sizeof(*offs); i++) {
+			struct binder_buffer_object ptr;
+
+			if (offs[i] > tx->data_size || tx->data_size - offs[i] < sizeof(ptr))
+				break;
+			memcpy(&ptr, d + offs[i], sizeof(ptr));
+			if (ptr.hdr.type == BINDER_TYPE_PTR && ptr.length == AUTH_TOKEN_SIZE &&
+			    mapped(ptr.buffer, AUTH_TOKEN_SIZE)) {
+				memcpy(ev.token, (const void *)(uintptr_t)ptr.buffer, AUTH_TOKEN_SIZE);
+				ev.has_token = true;
+			}
+		}
+	}
 	post(&ev);
+	explicit_bzero(&ev, sizeof(ev));
 }
 
 static int on_transaction(const struct binder_transaction_data *tx)
@@ -530,6 +585,25 @@ static void say(const char *fmt, ...)
 		logmsg("client send: %m");
 }
 
+static void guest_say(struct guest *g, const char *text)
+{
+	if (g && g->fd >= 0 && send(g->fd, text, strlen(text), MSG_NOSIGNAL | MSG_DONTWAIT) < 0)
+		logmsg("keyhold send: %m");
+}
+
+static void guest_end(struct guest *g, const char *reason)
+{
+	char msg[64];
+
+	if (!g || !g->auth)
+		return;
+	g->auth = false;
+	if (st.guest == g)
+		st.guest = NULL;
+	snprintf(msg, sizeof(msg), "END %s", reason);
+	guest_say(g, msg);
+}
+
 static const char *error_word(uint32_t err, int32_t vendor)
 {
 	static char buf[32];
@@ -553,6 +627,7 @@ static const char *error_word(uint32_t err, int32_t vendor)
 
 /* ------------------------------------------------------------------ HAL calls (main thread) */
 
+#ifndef BRIDGE_TEST
 static int hal_call(uint32_t code, const void *args, size_t argsize, const binder_size_t *offs, size_t noffs,
 		    binder_size_t buffers, void *result, size_t rsize)
 {
@@ -600,6 +675,7 @@ static int hal_call(uint32_t code, const void *args, size_t argsize, const binde
 		memcpy(result, st.reply, rsize);
 	return 0;
 }
+#endif
 
 static int hal_status(uint32_t code, const void *args, size_t argsize)
 {
@@ -771,6 +847,7 @@ static void hal_setup(uint32_t handle)
 		}
 	}
 	st.ready = true;
+	st.refresh = true;
 	set_wakeup(true);
 	logmsg("fingerprint HAL ready");
 }
@@ -807,6 +884,7 @@ static int read_full(int fd, void *buf, size_t size, int timeout_ms)
 	return 0;
 }
 
+#ifndef BRIDGE_TEST
 /* mode "token": challenge on stdin, token on stdout, credential stays; mode "delete": remove the credential */
 static int gatekeeper(const char *mode, uint64_t challenge, uint8_t token[AUTH_TOKEN_SIZE])
 {
@@ -865,14 +943,43 @@ static int gatekeeper(const char *mode, uint64_t challenge, uint8_t token[AUTH_T
 	return ret;
 }
 
+#endif
+
 /* ------------------------------------------------------------------ operations (main thread) */
 
 static void client_command(const char *msg);
+static void cmd_state(void);
+static void cmd_guest(struct guest *g);
 
-static void op_end(void)
+/* What comes next when the sensor is free: the own list, then libfprint, then keyhold. */
+static void next(void)
 {
 	char held[MSG_MAX];
 
+	if (!st.ready || st.op != OP_IDLE)
+		return;
+	if (st.refresh) {
+		cmd_state();
+	} else if (st.pending[0]) {
+		memcpy(held, st.pending, sizeof(held));
+		st.pending[0] = 0;
+		client_command(held);
+	} else {
+		for (struct guest *g = guests; g < guests + GUESTS; g++) {
+			if (g->auth) {
+				cmd_guest(g);
+				return;
+			}
+		}
+	}
+}
+
+static void op_end(void)
+{
+	/* also after a failure: fingers may have changed all the same */
+	if (st.op == OP_ENROLL || st.op == OP_REMOVE)
+		st.refresh = true;
+	st.guest = NULL;
 	if (st.challenge_open) {
 		st.challenge_open = false;
 		if (hal_status(FP_POST_ENROLL, NULL, 0) < 0)
@@ -886,11 +993,7 @@ static void op_end(void)
 	st.cancel_sent = false;
 	st.answered = false;
 	st.deadline = 0;
-	if (st.pending[0]) {
-		memcpy(held, st.pending, sizeof(held));
-		st.pending[0] = 0;
-		client_command(held);
-	}
+	next();
 }
 
 static void op_cancel(void)
@@ -903,13 +1006,34 @@ static void op_cancel(void)
 		logmsg("cancel failed: %m");
 }
 
+static void answer_state(void)
+{
+	char msg[MSG_MAX];
+	int n = snprintf(msg, sizeof(msg), "OK %llu", (unsigned long long)st.authenticator);
+
+	for (unsigned int i = 0; i < st.fingers; i++)
+		n += snprintf(msg + n, sizeof(msg) - n, " %u", st.finger[i]);
+	for (struct guest *g = guests; g < guests + GUESTS; g++) {
+		if (g->state)
+			guest_say(g, st.known ? msg : "ERR unavailable");
+		g->state = false;
+	}
+}
+
 static void op_timeout(void)
 {
+	for (struct guest *g = guests; g < guests + GUESTS; g++) {
+		if (g->auth && st.guest != g && now() >= g->deadline)
+			guest_end(g, "busy");
+	}
 	if (!st.deadline || st.op == OP_IDLE || now() < st.deadline)
 		return;
 	logmsg("%s: no answer from the HAL", op_name[st.op]);
 	if (!st.answered)
 		say("ERR %s", st.cancel_sent ? "canceled" : "timeout");
+	if (st.op == OP_STATE)
+		answer_state();
+	guest_end(st.guest, "timeout");
 	op_end();
 }
 
@@ -982,12 +1106,103 @@ static void cmd_delete(uint32_t fid)
 	}
 }
 
+/* The authenticator id and the fingers for STATE: libfprint has no part in it, and its requests wait the moment. */
+static void cmd_state(void)
+{
+	st.refresh = false;
+	st.known = false;
+	st.fingers = 0;
+	st.op = OP_STATE;
+	st.answered = true;
+	st.deadline = now() + 5;
+	if (hal_call(FP_AUTH_ID, NULL, 0, NULL, 0, 0, &st.authenticator, sizeof(st.authenticator)) < 0 ||
+	    hal_status(FP_ENUMERATE, NULL, 0) < 0) {
+		logmsg("list of fingers: %m");
+		answer_state();
+		op_end();
+	}
+}
+
+static void cmd_guest(struct guest *g)
+{
+	const struct {
+		uint64_t operation;
+		uint32_t gid;
+	} __attribute__((packed)) a = { g->challenge, GROUP };
+
+	st.op = OP_GUEST;
+	st.guest = g;
+	st.answered = true;
+	if (hal_status(FP_AUTHENTICATE, &a, sizeof(a)) < 0) {
+		guest_end(g, "hw");
+		op_end();
+		return;
+	}
+	logmsg("keyhold waits for a finger");
+}
+
+/* libfprint wants the sensor: stops an AUTH, which gets it back if that does not take long */
+static void guest_interrupt(void)
+{
+	if (st.op != OP_GUEST)
+		return;
+	if (st.guest)
+		st.guest->deadline = now() + GUEST_WAIT;
+	st.guest = NULL;
+	op_cancel();
+}
+
+static void guest_command(struct guest *g, const char *msg)
+{
+	char *end;
+
+	if (!strcmp(msg, "STATE")) {
+		g->state = true;
+		if (!st.ready || (st.known && !st.refresh)) {
+			answer_state();
+		} else if (st.op != OP_STATE) {	/* reading it failed before */
+			st.refresh = true;
+			next();
+		}
+		return;
+	}
+	if (!strncmp(msg, "AUTH ", 5) && !g->auth) {
+		errno = 0;
+		g->challenge = strtoull(msg + 5, &end, 10);
+		g->auth = true;
+		g->deadline = now() + GUEST_WAIT;
+		if (errno || end == msg + 5 || *end || !g->challenge)	/* 0 is an unlock, whose token proves nothing */
+			guest_end(g, "proto");
+		else if (!st.ready)
+			guest_end(g, "unavailable");
+		else
+			next();
+		return;
+	}
+	guest_say(g, "ERR proto");
+}
+
+static void guest_gone(struct guest *g)
+{
+	close(g->fd);
+	*g = (struct guest){ .fd = -1 };
+	if (st.guest == g) {
+		st.guest = NULL;
+		op_cancel();
+	}
+}
+
 static void client_command(const char *msg)
 {
 	unsigned long fid;
 	char *end;
 
 	if (!strcmp(msg, "CANCEL")) {
+		if (!strcmp(st.pending, "ENROLL") || !strcmp(st.pending, "IDENTIFY")) {
+			st.pending[0] = 0;	/* held, not begun yet */
+			say("ERR canceled");
+			return;
+		}
 		if ((st.op == OP_ENROLL || st.op == OP_AUTH) && !st.answered)
 			op_cancel();
 		return;
@@ -1002,6 +1217,7 @@ static void client_command(const char *msg)
 	if (st.op != OP_IDLE) {
 		if (st.answered && !st.pending[0] && strlen(msg) < sizeof(st.pending)) {
 			strcpy(st.pending, msg);
+			guest_interrupt();
 			return;
 		}
 		say("ERR busy");
@@ -1030,8 +1246,11 @@ static void client_command(const char *msg)
 	}
 }
 
-static void on_callback(uint32_t code, const uint32_t v[3])
+static void on_callback(const struct event *ev)
 {
+	const uint32_t code = ev->code, *v = ev->v;
+	char msg[sizeof("MATCH ") + 2 * AUTH_TOKEN_SIZE];
+
 	switch (code) {
 	case CB_ENROLL:		/* fingerId, groupId, remaining */
 		if (st.op != OP_ENROLL || st.answered)
@@ -1047,8 +1266,31 @@ static void on_callback(uint32_t code, const uint32_t v[3])
 	case CB_ACQUIRED:	/* acquiredInfo, vendorCode */
 		if ((st.op == OP_ENROLL || st.op == OP_AUTH) && !st.answered && !st.cancel_sent)
 			say("ACQ %d", (int32_t)v[0]);
+		if (st.op == OP_GUEST)
+			guest_say(st.guest, "TOUCH");
 		break;
 	case CB_AUTH:		/* fingerId, groupId, token */
+		if (st.op == OP_GUEST) {
+			if (st.cancel_sent)
+				break;	/* too late, the end of the cancellation is on its way */
+			logmsg("keyhold: %s", v[0] ? "match" : "no match");
+			if (!v[0]) {	/* the HAL keeps scanning */
+				guest_say(st.guest, "NOMATCH");
+				break;
+			}
+			if (st.guest && ev->has_token) {
+				strcpy(msg, "MATCH ");
+				for (int i = 0; i < AUTH_TOKEN_SIZE; i++)
+					sprintf(msg + 6 + 2 * i, "%02x", ev->token[i]);
+				guest_say(st.guest, msg);
+				explicit_bzero(msg, sizeof(msg));
+				st.guest->auth = false;
+			} else {
+				guest_end(st.guest, "token");
+			}
+			op_end();
+			break;
+		}
 		if (st.op != OP_AUTH || st.answered)
 			break;
 		logmsg("identify: %s", v[0] ? "match" : "no match");
@@ -1067,6 +1309,9 @@ static void on_callback(uint32_t code, const uint32_t v[3])
 			logmsg("%s: HAL error %u/%d", op_name[st.op], v[0], (int32_t)v[1]);
 		if (!st.answered)
 			say("ERR %s", error_word(v[0], (int32_t)v[1]));
+		if (st.op == OP_STATE)
+			answer_state();
+		guest_end(st.guest, error_word(v[0], (int32_t)v[1]));
 		op_end();
 		break;
 	case CB_REMOVED:	/* fingerId, groupId, remaining */
@@ -1076,6 +1321,16 @@ static void on_callback(uint32_t code, const uint32_t v[3])
 		}
 		break;
 	case CB_ENUMERATE:	/* fingerId, groupId, remaining */
+		if (st.op == OP_STATE) {
+			if (v[0] && st.fingers < FINGERS)
+				st.finger[st.fingers++] = v[0];
+			if (!v[2]) {
+				st.known = true;
+				answer_state();
+				op_end();
+			}
+			break;
+		}
 		if (st.op != OP_ENUM)
 			break;
 		if (v[0] && st.list_len + 12 < sizeof(st.list))
@@ -1088,6 +1343,16 @@ static void on_callback(uint32_t code, const uint32_t v[3])
 	default:
 		break;
 	}
+}
+
+/* the HAL is new, or gone */
+static void guests_reset(void)
+{
+	st.known = false;
+	st.refresh = false;
+	for (struct guest *g = guests; g < guests + GUESTS; g++)
+		guest_end(g, "unavailable");
+	answer_state();
 }
 
 static void on_event(const struct event *ev)
@@ -1104,7 +1369,9 @@ static void on_event(const struct event *ev)
 		st.cancel_sent = false;
 		st.answered = false;
 		st.deadline = 0;
+		guests_reset();
 		hal_setup(ev->v[0]);
+		next();
 		break;
 	case EV_DIED:
 		if (ev->v[0] != st.hal)
@@ -1122,9 +1389,10 @@ static void on_event(const struct event *ev)
 		st.cancel_sent = false;
 		st.answered = false;
 		st.deadline = 0;
+		guests_reset();
 		break;
 	case EV_CALLBACK:
-		on_callback(ev->code, ev->v);
+		on_callback(ev);
 		break;
 	}
 }
@@ -1173,16 +1441,22 @@ static void mark_ready(void)
 		close(fd);
 }
 
-static int serve(const char *sock)
+static bool from_root(int fd)
+{
+	struct ucred cred;
+	socklen_t size = sizeof(cred);
+
+	return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &size) == 0 && (cred.uid == 0 || cred.uid == geteuid());
+}
+
+#ifndef BRIDGE_TEST
+static int binder_start(void)
 {
 	struct flat_binder_object manager = { 0 };
 	pthread_t thread;
 	struct stat sb;
 	void *map;
-	int lfd;
 
-	umask(077);
-	signal(SIGPIPE, SIG_IGN);
 	bfd = open(BINDER_DEV, O_RDWR | O_CLOEXEC);
 	if (bfd < 0 || fstat(bfd, &sb) < 0 || !S_ISCHR(sb.st_mode)) {
 		logmsg("%s: %m", BINDER_DEV);
@@ -1202,21 +1476,42 @@ static int serve(const char *sock)
 		logmsg("looper: %m");
 		return 1;
 	}
+	return 0;
+}
+#endif
+
+static int serve(const char *sock, const char *guest_sock)
+{
+	int lfd, gfd;
+
+	umask(077);
+	signal(SIGPIPE, SIG_IGN);
+	if (binder_start())
+		return 1;
 	lfd = listen_on(sock);
-	if (lfd < 0) {
-		logmsg("socket %s: %m", sock);
+	gfd = listen_on(guest_sock);
+	if (lfd < 0 || gfd < 0) {
+		logmsg("socket %s: %m", lfd < 0 ? sock : guest_sock);
 		return 1;
 	}
 	mark_ready();
 	logmsg("hwbinder manager ready, socket %s", sock);
 
 	for (;;) {
-		struct pollfd p[3] = {
+		struct pollfd p[4 + GUESTS] = {
 			{ .fd = ev_pipe[0], .events = POLLIN },
 			{ .fd = lfd, .events = POLLIN },
-			{ .fd = st.client, .events = POLLIN },
+			{ .fd = st.client, .events = POLLIN },	/* poll() leaves out -1 */
+			{ .fd = gfd, .events = POLLIN },
 		};
-		int n = poll(p, st.client >= 0 ? 3 : 2, st.deadline ? 500 : -1);
+		bool timing = st.deadline;
+		int n;
+
+		for (int i = 0; i < GUESTS; i++) {
+			p[4 + i] = (struct pollfd){ .fd = guests[i].fd, .events = POLLIN };
+			timing |= guests[i].auth && st.guest != &guests[i];
+		}
+		n = poll(p, 4 + GUESTS, timing ? 500 : -1);
 
 		if (n < 0) {
 			if (errno == EINTR)
@@ -1229,6 +1524,7 @@ static int serve(const char *sock)
 
 			if (read(ev_pipe[0], &ev, sizeof(ev)) == sizeof(ev))
 				on_event(&ev);
+			explicit_bzero(&ev, sizeof(ev));
 		}
 		op_timeout();
 		/* the current client first: a client that hung up while an operation ended (gatekeeper cleanup) must not
@@ -1246,14 +1542,11 @@ static int serve(const char *sock)
 		}
 		if (p[1].revents & POLLIN) {
 			int c = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
-			struct ucred cred;
-			socklen_t cl = sizeof(cred);
-
 			char peek;
 
 			if (c >= 0 && st.client >= 0 && !recv(st.client, &peek, 1, MSG_PEEK | MSG_DONTWAIT))
 				client_gone();	/* hung up after this poll() */
-			if (c >= 0 && (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cred, &cl) < 0 || cred.uid)) {
+			if (c >= 0 && !from_root(c)) {
 				close(c);
 			} else if (c >= 0 && st.client >= 0) {
 				send(c, "ERR busy", 8, MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -1261,6 +1554,31 @@ static int serve(const char *sock)
 			} else if (c >= 0) {
 				st.client = c;
 			}
+		}
+		/* keyhold: those that hung up first, so that the next AUTH finds the sensor free */
+		for (int i = 0; n > 0 && i < GUESTS; i++) {
+			char msg[MSG_MAX];
+			ssize_t len;
+
+			if (p[4 + i].fd < 0 || !(p[4 + i].revents & (POLLIN | POLLHUP | POLLERR)))
+				continue;
+			len = recv(guests[i].fd, msg, sizeof(msg) - 1, MSG_DONTWAIT);
+			if (len > 0) {
+				msg[len] = 0;
+				guest_command(&guests[i], msg);
+			} else if (len == 0 || (errno != EAGAIN && errno != EINTR)) {
+				guest_gone(&guests[i]);
+			}
+		}
+		if (n > 0 && (p[3].revents & POLLIN)) {
+			int c = accept4(gfd, NULL, NULL, SOCK_CLOEXEC), i = 0;
+
+			while (i < GUESTS && guests[i].fd >= 0)
+				i++;
+			if (c >= 0 && (i == GUESTS || !from_root(c)))
+				close(c);
+			else if (c >= 0)
+				guests[i].fd = c;
 		}
 	}
 }
@@ -1323,10 +1641,10 @@ static int client(const char *sock, const char *cmd)
 int main(int argc, char **argv)
 {
 	setvbuf(stderr, NULL, _IOLBF, 0);
-	if (argc >= 2 && !strcmp(argv[1], "serve") && argc <= 3)
-		return serve(argc == 3 ? argv[2] : SOCK_DEFAULT);
+	if (argc >= 2 && !strcmp(argv[1], "serve") && argc <= 4)
+		return serve(argc >= 3 ? argv[2] : SOCK_DEFAULT, argc == 4 ? argv[3] : GUEST_SOCK_DEFAULT);
 	if (argc == 4 && !strcmp(argv[1], "client"))
 		return client(argv[2], argv[3]);
-	fprintf(stderr, "usage: %s serve [SOCKET] | client SOCKET COMMAND\n", argv[0]);
+	fprintf(stderr, "usage: %s serve [SOCKET [SOCKET-FOR-KEYHOLD]] | client SOCKET COMMAND\n", argv[0]);
 	return 2;
 }

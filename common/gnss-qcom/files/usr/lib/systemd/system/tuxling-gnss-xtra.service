@@ -1,0 +1,28 @@
+[Unit]
+Description=Download GNSS orbit data
+After=network.target
+
+[Service]
+Type=oneshot
+# "-": without a network the receiver works with what it has, and the service asks again.
+ExecStart=-/usr/libexec/tuxling/gnss/tuxling-gnss-xtra
+User=tuxling-gnss-xtra
+Group=tuxling-gnss-xtra
+CacheDirectory=tuxling-gnss
+CacheDirectoryMode=0755
+Environment=XTRA_REQUEST=/run/tuxling-gnss-state/xtra-request
+TimeoutStartSec=180
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

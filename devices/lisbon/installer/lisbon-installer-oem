@@ -154,6 +154,14 @@ ro_einhaengen() {
 }
 ro_aushaengen() { umount "$1" 2>/dev/null; lisbon-lpdm entfernen 2>/dev/null; }
 
+# keyhold is set up for the user of the image (1000) and its store survives an installation (ERHALT_PFADE of lisbon-super,
+# also from an interrupted one): the PIN stays the one of the phone, whatever the settings say
+keyhold_da() {
+	for d in mobian mobian.old mobian.ready lisbon-erhalt; do
+		[ ! -e "$1/$d/var/lib/keyhold/accounts/1000" ] || { echo "rootfs.keyhold=yes"; return 0; }
+	done
+}
+
 inhalt() {
 	echo "slot=${SLOT:-?}"
 	echo "installer=$(getvar installer-version)"
@@ -176,6 +184,7 @@ inhalt() {
 	lisbon-gpt zeigen 2>/dev/null | sed 's/^/gpt./'
 	if [ -n "${LISBON_TEST:-}" ]; then
 		echo "rootfs.location=test"
+		keyhold_da "$MP"
 	elif bereich; then
 		echo "rootfs.location=$ORT"
 		if ro_einhaengen /mnt/inhalt; then
@@ -186,6 +195,7 @@ inhalt() {
 			else
 				echo "rootfs.version=empty"
 			fi
+			keyhold_da /mnt/inhalt
 			df -k /mnt/inhalt | awk 'NR == 2 {print "rootfs.bytes=" $2 * 1024; print "rootfs.used=" $3 * 1024}'
 			ro_aushaengen /mnt/inhalt
 		else
@@ -242,7 +252,9 @@ einstellungen() {
 		echo "name=$name"
 	fi
 	if [ -n "$pin" ]; then
-		awk -F: -v OFS=: -v h="$h" -v t=$(($(date +%s) / 86400)) '$1 == "mobian" { $2 = h; $3 = t } { print }' $M/etc/shadow > $M/etc/shadow.neu \
+		# the date of the last change stays that of the image: the clock can stand at 1970 here, and 0 means "has to be
+		# changed at the next login", which stops the automatic login
+		awk -F: -v OFS=: -v h="$h" '$1 == "mobian" { $2 = h } { print }' $M/etc/shadow > $M/etc/shadow.neu \
 			&& grep -q '^mobian:\$6\$' $M/etc/shadow.neu && cat $M/etc/shadow.neu > $M/etc/shadow && rm -f $M/etc/shadow.neu || { rm -f $M/etc/shadow.neu; lisbon-super aushaengen > /dev/null; stirb "PIN not set"; }
 		echo "pin=set"
 	fi

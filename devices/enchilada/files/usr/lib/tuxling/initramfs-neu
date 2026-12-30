@@ -1,8 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Rebuild the initramfs of the newest kernel and its boot image; if this kernel is the chosen one, the image goes to
-# the boot partition of the active slot
+# Rebuild the initramfs and the boot image of the running kernel and of the one chosen for the next start; the image of
+# the chosen one goes to the boot partition of the active slot
 set -e
-krel=$(linux-version list | tail -n1)
-update-initramfs -u -k "$krel"
-/usr/sbin/tuxling-kernel-select --rebuild "$krel"
+chosen=$(readlink /boot/tuxling/current || true)
+chosen=${chosen#boot-}
+for krel in $(printf '%s\n' "$(uname -r)" "${chosen%.img}" | sort -u); do
+	[ -f "/boot/vmlinuz-$krel" ] || continue
+	update-initramfs -u -k "$krel"
+	/usr/sbin/tuxling-kernel-select --rebuild "$krel"
+done

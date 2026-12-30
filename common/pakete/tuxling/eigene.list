@@ -27,3 +27,14 @@ contactstore
 # online accounts (pocket-debs, recipe konlineaccounts): service and settings page, gives contactstore the
 # CardDAV accounts (Nextcloud); passwords through the secret service (ksecretd of kwallet6)
 konlineaccounts
+# charging screen with the power as a speedometer (project wattling, own repository): appears for a few seconds after
+# plugging in, also above the lock screen; the phone is described
+# in devices/<phone>/files/usr/share/tuxling/xdg/wattling/device.ini
+wattling
+# the PIN protects the wallet and the keys of the apps, recovery code (project keyhold, own repository): service and login,
+# its screens, and the settings page "Lock and Security" (pocket-debs, recipe plasma-workspace). Which chip protects it says
+# the package of the device; without a line there it is software. It belongs together with the packages in
+# mindestversionen.list
+keyhold
+qml6-module-io-github-masterxq-keyhold
+kde-config-keyhold

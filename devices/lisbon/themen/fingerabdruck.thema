@@ -5,7 +5,7 @@ BESCHREIBUNG="Fingerprint (TEE driver, FPC sensor, fprintd; vendor runtime from 
 # theme is off, the units are masked.
 MODULE="lisbon_mobicore lisbon_fpc"
 LADEN=""
-UNITS="lisbon-fpc-tee.service lisbon-fpc-ident.service lisbon-fpc-bridge.service lisbon-fpc-hal.service lisbon-fpc-abgleich.service"
+UNITS="lisbon-fpc-tee.service lisbon-fpc-ident.service lisbon-fpc-bridge.service lisbon-fpc-hal.service tuxling-fingerprint-sync.service"
 SPERRE=""
 BRAUCHT=""
 WACHE=0

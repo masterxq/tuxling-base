@@ -1,6 +1,0 @@
-Name: Fingerprint: record the PIN entry at the lock screen (lisbon)
-Default: yes
-Priority: 0
-Auth-Type: Additional
-Auth:
-	optional	pam_lisbon_finger.so pin

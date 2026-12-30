@@ -1,0 +1,291 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+# keymaster-files - the files of the manufacturer the Keymaster HAL needs (lisbon-keymaster.service).
+#
+# They are in no package. The installer puts them into the stock data; a phone that was installed before takes them once
+# from its own Android and keeps a copy with the data of Linux, so that Android may go later. Which files, their size and
+# sha256 are in keymaster.files; nothing but the checksum of each file decides, no version and no metadata.
+#
+# Sources, the first with a file that fits counts:
+#   stock data (/run/lisbon-stock), the own copy (/var/lib/lisbon-keymaster/files), the partitions, which are only read:
+#     vendor/<path>    file in a logical partition vendor_<slot> in super (ext4, read with debugfs, no mount). Every copy of
+#                      the metadata is tried: they may name areas that hold something else by now
+#     ramdisk/<path>   file in a gzip cpio in boot_<slot>
+#     image/<name>     start of the partition <name>_<slot>, first of the slot of Linux
+#
+# Result: the link /run/lisbon-keymaster-files/files to a folder that has all of them, or no link and one line for each
+# missing file in the journal. The copy is made beside and renamed when it is complete and on the disk.
+#
+# Exit code 1: files are missing. That is no failure of the system, the unit ignores it and tries with every start.
+#
+#   keymaster-files [--stock DIR] [--store DIR] [--link PATH] [--partitions DIR] [--list FILE] [--slot a|b]
+#        other places, for tests; --partitions: a folder with one file or device per partition name
+import argparse
+import hashlib
+import os
+import re
+import select
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+MAX_RAMDISK = 256 << 20
+DEBUGFS_SECONDS = 10
+
+
+def log(text):
+    print(text, file=sys.stderr)
+
+
+class File:
+    def __init__(self, line):
+        self.sha256, size, self.path, self.source = line.split()
+        self.size = int(size)
+
+    def fits(self, data):
+        return data is not None and len(data) == self.size and hashlib.sha256(data).hexdigest() == self.sha256
+
+
+def read(path, size):
+    """At most size bytes; None if it cannot be read."""
+    try:
+        with open(path, "rb") as file:
+            return file.read(size)
+    except OSError:
+        return None
+
+
+def complete(folder, files):
+    return all(file.fits(read(os.path.join(folder, file.path), file.size + 1)) for file in files)
+
+
+class Partitions:
+    def __init__(self, folder):
+        self.known = {}
+        if folder:
+            self.known = {name: os.path.join(folder, name) for name in os.listdir(folder)}
+            return
+        for block in os.listdir("/sys/class/block"):
+            text = (read(f"/sys/class/block/{block}/uevent", 4096) or b"").decode(errors="replace")
+            values = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+            if "PARTNAME" in values:
+                self.known[values["PARTNAME"]] = "/dev/" + values["DEVNAME"]
+
+    def get(self, name):
+        return self.known.get(name)
+
+
+def logical(path):
+    """Offsets of the logical partitions vendor_* in super, by all copies of the metadata."""
+    found = []
+    with open(path, "rb", buffering=0) as disk:
+        def at(offset, size):
+            disk.seek(offset)
+            return disk.read(size)
+        for geometry in (at(4096, 52), at(8192, 52)):
+            if len(geometry) == 52 and struct.unpack_from("<I", geometry)[0] == 0x616C4467:
+                break
+        else:
+            return found
+        size, slots = struct.unpack_from("<II", geometry, 40)
+        if not 0 < size <= 1 << 20 or not 0 < slots <= 8:
+            return found
+        for copy in range(2 * slots):
+            data = at(12288 + copy * size, size)
+            try:
+                magic, _, _, header = struct.unpack_from("<IHHI", data)
+                if magic != 0x414C5030:
+                    continue
+                (parts, count, step), (extents, _, width) = (struct.unpack_from("<III", data, 80 + 12 * i) for i in (0, 1))
+                for i in range(min(count, 1024)):
+                    name, _, first, number, _ = struct.unpack_from("<36sIIII", data, header + parts + i * step)
+                    name = name.rstrip(b"\0").decode("ascii", "replace")
+                    if not name.startswith("vendor_") or number != 1:
+                        continue
+                    _, kind, sector, _ = struct.unpack_from("<QIQI", data, header + extents + first * width)
+                    entry = (name, sector * 512)
+                    if kind == 0 and entry not in found and at(entry[1] + 1024 + 56, 2) == b"\x53\xef":
+                        found.append(entry)
+            except struct.error:
+                continue
+    return found
+
+
+def from_ext4(path, offset, name, size):
+    """A file of a file system without mounting it; whatever is there, it ends after a while."""
+    end = time.monotonic() + DEBUGFS_SECONDS
+    data = b""
+    with subprocess.Popen(["/usr/sbin/debugfs", "-c", "-R", f"cat /{name}", f"{path}?offset={offset}"], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0) as process:
+        while len(data) <= size and select.select([process.stdout], [], [], max(0, end - time.monotonic()))[0]:
+            block = process.stdout.read(1 << 16)
+            if not block:
+                break
+            data += block
+        process.kill()
+    return data
+
+
+def from_ramdisks(path, wanted):
+    """Files with these names in all cpio archives (newc) that lie compressed with gzip in the partition."""
+    with open(path, "rb") as file:
+        image = file.read()
+    for start in re.finditer(rb"\x1f\x8b\x08", image):
+        try:
+            data = zlib.decompressobj(31).decompress(memoryview(image)[start.start():], MAX_RAMDISK)
+        except zlib.error:
+            continue
+        for header in re.finditer(rb"070701([0-9a-fA-F]{104})", data):
+            fields = [int(header[1][i:i + 8], 16) for i in range(0, 104, 8)]
+            name = header.end()
+            begin = (name + fields[11] + 3) // 4 * 4
+            for file in wanted:
+                if fields[6] == file.size and data[name:name + fields[11] - 1] == file.source.split("/", 1)[1].encode():
+                    yield file, data[begin:begin + file.size]
+
+
+def fetch(files, partitions, linux):
+    """What of the files is in the partitions: path -> content."""
+    found = {}
+    slots = sorted("ab", key=lambda slot: slot != linux)
+
+    def missing(kind):
+        return [file for file in files if file.path not in found and file.source.startswith(kind + "/")]
+
+    def keep(file, data):
+        if file.path not in found and file.fits(data):
+            found[file.path] = data
+
+    def attempt(what, job):
+        try:
+            job()
+        except (OSError, MemoryError) as error:
+            log(f"{what}: {error}")
+
+    def images():
+        for slot in slots:
+            for file in missing("image"):
+                device = partitions.get(f"{file.source.split('/', 1)[1]}_{slot}")
+                if device:
+                    keep(file, read(device, file.size))
+
+    def vendor():
+        device = partitions.get("super")
+        if not device or not missing("vendor"):
+            return
+        # the one of Android first
+        for name, offset in sorted(logical(device), key=lambda entry: entry[0] == f"vendor_{linux}"):
+            for file in missing("vendor"):
+                keep(file, from_ext4(device, offset, file.source.split("/", 1)[1], file.size))
+
+    def ramdisks():
+        for slot in reversed(slots):
+            device = partitions.get(f"boot_{slot}")
+            if device and missing("ramdisk"):
+                for file, data in from_ramdisks(device, missing("ramdisk")):
+                    keep(file, data)
+
+    attempt("images", images)
+    attempt("super", vendor)
+    attempt("boot", ramdisks)
+    return found
+
+
+def flush(path):
+    handle = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+
+
+def write(store, files, content):
+    new = store + ".new"
+    shutil.rmtree(new, ignore_errors=True)
+    folders = {new}
+    for file in files:
+        path = os.path.join(new, file.path)
+        folder = os.path.dirname(path)
+        os.makedirs(folder, 0o755, exist_ok=True)
+        while folder != new:
+            folders.add(folder)
+            folder = os.path.dirname(folder)
+        with open(path, "wb") as out:
+            out.write(content[file.path])
+            os.fchmod(out.fileno(), 0o755 if file.path.startswith("bin/") else 0o644)
+            out.flush()
+            os.fsync(out.fileno())
+    for folder in folders:
+        flush(folder)
+    # what is there is not complete, or we would not be here
+    shutil.rmtree(store, ignore_errors=True)
+    os.rename(new, store)
+    flush(os.path.dirname(store))
+
+
+def point(link, target):
+    new = link + ".new"
+    if os.path.lexists(new):
+        os.unlink(new)
+    if target:
+        os.symlink(target, new)
+        os.rename(new, link)
+    elif os.path.lexists(link):
+        os.unlink(link)
+
+
+def slot_of_linux():
+    found = re.findall(r"(?:^|\s)androidboot\.slot_suffix=_([ab])(?=\s|$)", (read("/proc/cmdline", 1 << 16) or b"").decode(errors="replace"))
+    return found[0] if found else ""
+
+
+def main():
+    os.umask(0o022)
+    options = argparse.ArgumentParser()
+    options.add_argument("--stock", default="/run/lisbon-stock/fingerabdruck/keymaster")
+    options.add_argument("--store", default="/var/lib/lisbon-keymaster/files")
+    options.add_argument("--link", default="/run/lisbon-keymaster-files/files")
+    options.add_argument("--partitions")
+    options.add_argument("--list", default="/usr/lib/lisbon/keymaster.files")
+    options.add_argument("--slot", default=slot_of_linux())
+    options = options.parse_args()
+    with open(options.list, encoding="ascii") as file:
+        files = [File(line) for line in file if line.strip() and not line.startswith("#")]
+
+    for folder in (options.stock, options.store):
+        if complete(folder, files):
+            point(options.link, folder)
+            return 0
+    point(options.link, None)
+
+    content = {}
+    for file in files:
+        # the last one: the power failed before it got its name
+        for folder in (options.stock, options.store, options.store + ".new"):
+            data = read(os.path.join(folder, file.path), file.size + 1)
+            if file.fits(data):
+                content[file.path] = data
+                break
+    content |= fetch([file for file in files if file.path not in content], Partitions(options.partitions), options.slot)
+    missing = [file.path for file in files if file.path not in content]
+    for path in missing:
+        log(f"not found on this phone: {path}")
+    if missing:
+        log(f"{len(missing)} of {len(files)} files of the manufacturer are missing: keyhold cannot protect anybody with the security "
+            "chip. The installer brings them along (repair).")
+        return 1
+    try:
+        write(options.store, files, content)
+    except OSError as error:
+        shutil.rmtree(options.store + ".new", ignore_errors=True)
+        log(f"cannot keep the files of the manufacturer, trying again with the next start: {error}")
+        return 1
+    log(f"{len(files)} files of the manufacturer taken over from this phone")
+    point(options.link, options.store)
+    return 0
+
+
+sys.exit(main())

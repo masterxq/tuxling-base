@@ -18,6 +18,9 @@ ALL_WITHOUT=$(list "$S"/devices/*/ohne.list)
 SHARED=$(list "$CO"/pakete/*.list "$CO/pakete/oberflaeche/$UI.list" "$CO/pakete/tuxling/eigene.list")
 # common packages no device deselects -> tuxling-common; every other device brings the deselected ones itself
 C_DEPS=$(comm -23 <(echo "$SHARED") <(echo "$ALL_WITHOUT"))
+# packages that have to be at least this new: "<package> <version>" per line
+MINIMUM=$(sed -e 's/#.*//' "$CO/pakete/tuxling/mindestversionen.list" | awk 'NF == 2 { printf "%s (>= %s)\n", $1, $2 } NF && NF != 2 { exit 1 }')
+C_DEPS=$( { awk 'NR == FNR { minimum[$1]; next } !($1 in minimum)' <(echo "$MINIMUM") <(echo "$C_DEPS"); echo "$MINIMUM"; } | LC_ALL=C sort)
 
 # tree <source> <target>: files with mode 755 (executable in the repository) or 644, folders 755, links as links;
 # shell scripts are checked with sh -n or bash -n
@@ -103,7 +106,43 @@ device uses (package sources, session, login, SSH, journal, appearance, USB
 network to the PC). Depends on the packages of the common package lists." \
 "Provides: mobile-usb-networking
 Conflicts: mobile-usb-networking
-Replaces: mobile-usb-networking, tuxling-lisbon (<< $VERSION)"
+Replaces: mobile-usb-networking, tuxling-lisbon (<< $VERSION), tuxling-enchilada (<< $VERSION)"
+
+# ---- tuxling-fingerprint ----
+# for phones with a fingerprint sensor: a package of its own, as it has compiled parts and changes the login. Its files were
+# in tuxling-lisbon before.
+FP=$CO/fingerprint
+K=$W/fingerprint
+A=$(dpkg --print-architecture)
+tree "$FP/files" "$K"
+(
+	export DEB_BUILD_MAINT_OPTIONS=hardening=+all
+	eval "$(dpkg-buildflags --export=sh)"
+	P=$K/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/security
+	mkdir -p "$P" "$K/usr/lib/tuxling"
+	gcc $CPPFLAGS $CFLAGS -Wall -Wextra -Werror -fPIC -shared -o "$P/pam_tuxling_finger.so" "$FP/src/pam_tuxling_finger.c" \
+		$LDFLAGS -Wl,-z,defs -lpam -lsystemd
+	chmod 644 "$P/pam_tuxling_finger.so"
+	# the earlier name: a common-auth the administrator changed is not rewritten and still has it
+	ln -s pam_tuxling_finger.so "$P/pam_lisbon_finger.so"
+	gcc $CPPFLAGS $CFLAGS -Wall -Wextra -Werror $(pkg-config --cflags libfprint-2 glib-2.0) \
+		-o "$K/usr/lib/tuxling/fingerprint-sync" "$FP/src/fingerprint-sync.c" $LDFLAGS $(pkg-config --libs libfprint-2 glib-2.0)
+	strip --strip-unneeded "$P/pam_tuxling_finger.so" "$K/usr/lib/tuxling/fingerprint-sync"
+)
+scripts "$FP/paket" "$K"
+deb "$K" tuxling-fingerprint "$A" "$( { echo "tuxling-common (= $VERSION)"; list "$FP/depends.list"; } | commas)" \
+	"tuxling: fingerprint for lock screen and administrator prompts" \
+"PAM rules around pam_fprintd (PIN first after the start, limit of attempts)
+and the comparison of the fingers of fprintd with those of the sensor. For
+phones with a sensor; their package brings the driver." \
+"Replaces: tuxling-lisbon (<< $VERSION)"
+
+# Only devices with a Qualcomm location service select this package.
+K=$W/gnss-qcom
+tree "$CO/gnss-qcom/files" "$K"
+scripts "$CO/gnss-qcom/paket" "$K"
+deb "$K" tuxling-gnss-qcom all "tuxling-common, python3 (>= 3.11), python3-dbus, ca-certificates, geoclue-2.0, polkitd, systemd" \
+    "tuxling: receive satellite positions from a Qualcomm modem"
 
 # ---- tuxling-<device> ----
 # devices/<device>/package.sh sets DEVICE_NAME and DEVICE_ARCH and defines

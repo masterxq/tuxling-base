@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+case "$1" in
+configure)
+	# also drops the profiles of the same content that tuxling-lisbon had before
+	pam-auth-update --package
+	# libkscreenlocker6 unpacked in the same run before preinst added the diversion: its new configuration file lies
+	# at the original name; it belongs under the diverted name
+	P=/etc/pam.d/kde-fingerprint
+	if [ "$(dpkg-divert --listpackage $P)" = tuxling-fingerprint ] && [ -f $P.dpkg-new ]; then mv -f $P.dpkg-new $P.debian; fi
+	if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+	;;
+esac
+exit 0
