@@ -52,6 +52,21 @@ Many names of files, folders and commands are German (`themen`, `profile`, `fing
 interfaces and stay, as do subcommands and the keys of `key=value` output. Messages are English. Comments refer to
 `docs/<topic>.md`: this documentation, the image build and the tests that use the initramfs and the installer folders are part of the tuxling image repository, which is not public yet.
 
+## A phone with a fingerprint sensor
+Every touch of the sensor on the locked phone gets a visible answer, with the display on, off or asleep: it unlocks, or
+the display goes on and the keypad says why not (PIN needed after a start, not recognized, too many tries, no finger
+enrolled, sensor not ready). The lock screen, PowerDevil and `tuxling-fingerprint` do this for all phones. A new phone
+has to bring, and is not finished without:
+- a driver for fprintd that also reports bad images (too short, not centered), and `tuxling-fingerprint-sync.service.d`
+  with its socket and name;
+- in the device preset of plasma-mobile `fingerprintReader=true` and `fingerprintTouchFile`: a sysfs attribute with
+  `poll()`, readable by the user, that changes on a touch also while nobody asks for a finger;
+- a sensor that wakes the phone also while nobody asks for a finger, and not without a touch;
+- the udev property `POWERDEVIL_WAKEUP_TYPE=biometric` on its device.
+
+Check on the phone: a touch before the first PIN after a start, after 10 rejected fingers and without an enrolled finger,
+a wrong finger and a match; each with the display on, off and asleep. Then sleep without a touch, and the phone in a pocket.
+
 ## Build
 ```sh
 ./build.sh                      # all packages to out/
