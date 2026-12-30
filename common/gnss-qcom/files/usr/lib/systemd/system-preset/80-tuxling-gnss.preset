@@ -1,0 +1,2 @@
+enable tuxling-gnss.socket
+enable tuxling-gnss-xtra.path

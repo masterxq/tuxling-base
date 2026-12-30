@@ -4,5 +4,3 @@ enable lisbon-erststart.service
 enable plasmalogin.service
 # update through tuxling-installer right after the installation
 enable tuxling-installer-update.service
-enable tuxling-gnss.socket
-enable tuxling-gnss-xtra.path

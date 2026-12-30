@@ -35,7 +35,7 @@ The service changes no setting that the modem stores: no NMEA mask, no engine lo
 | `data/tuxling-gnss*.{socket,service,path}` | `/usr/lib/systemd/system/` | 0644 |
 | `data/sysusers.conf` | `/usr/lib/sysusers.d/tuxling-gnss.conf` | 0644 |
 | `data/polkit.rules` | `/usr/share/polkit-1/rules.d/60-tuxling-gnss.rules` | 0644 |
-| `data/geoclue.conf` | `/etc/geoclue/conf.d/90-enchilada-gnss.conf` | 0644 |
+| `data/geoclue.conf` | `/etc/geoclue/conf.d/90-tuxling-gnss.conf` | 0644 |
 | `data/profile.conf` | `/usr/share/tuxling/gnss/profile.conf` | 0644 |
 
 Enable `tuxling-gnss.socket` and `tuxling-gnss-xtra.path`.
@@ -77,4 +77,4 @@ It does not tell which systems the modem is configured for.
 
 ## Tests
 
-`PYTHONPATH=../../gnss-qcom/usr/libexec/tuxling/gnss python3 -m unittest discover` in this directory; no device and no network needed.
+`PYTHONPATH=../../gnss-qcom/files/usr/libexec/tuxling/gnss python3 -m unittest discover` in this directory; no device and no network needed.
