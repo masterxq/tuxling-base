@@ -1,0 +1,62 @@
+# Every action for which polkit would ask the active user, with its place on the phone (* at the end: all that begin so).
+# test/polkit-actions.py fails when a package brings one that is not here. Then decide:
+#   program  the programs in 40-tuxling-programs.rules just do it, others ask with the prompt of keyhold
+#   ask      the prompt of keyhold asks, with words of its own (src/qml/Actions.qml there)
+#   rule     a rule of tuxling or of the package allows what the phone needs; the rest as "other"
+#   hidden   the page for it is not shown on the phone
+#   other    nothing on the phone leads there, only tools in a terminal; the prompt asks in general words
+program org.freedesktop.timedate1.set-timezone
+program org.freedesktop.timedate1.set-ntp
+program org.freedesktop.timedate1.set-time
+program org.freedesktop.locale1.set-locale
+program org.kde.localegenhelper.enableLocales
+program org.kde.powerdevil.chargethresholdhelper.setthreshold
+program org.kde.powerdevil.chargethresholdhelper.setconservationmode
+
+ask net.reactivated.fprint.device.enroll
+ask org.freedesktop.policykit.exec
+ask org.freedesktop.packagekit.cancel-foreign
+ask org.freedesktop.packagekit.package-downgrade
+ask org.freedesktop.packagekit.package-install
+ask org.freedesktop.packagekit.package-install-untrusted
+ask org.freedesktop.packagekit.package-reinstall
+ask org.freedesktop.packagekit.package-remove
+ask org.freedesktop.packagekit.repair-system
+ask org.freedesktop.packagekit.system-sources-configure
+ask org.freedesktop.packagekit.system-trust-signing-key
+ask org.freedesktop.packagekit.upgrade-system
+
+rule org.freedesktop.NetworkManager.settings.modify.system
+rule org.freedesktop.packagekit.system-update
+rule org.freedesktop.packagekit.trigger-offline-upgrade
+rule org.freedesktop.systemd1.manage-units
+
+hidden org.freedesktop.accounts.change-own-password
+hidden org.freedesktop.accounts.set-login-option
+hidden org.freedesktop.accounts.user-administration
+hidden org.kde.fontinst.manage
+hidden org.kde.kcontrol.kcmplasmalogin.*
+
+other io.systemd.credentials.*
+other io.systemd.sysinstall.*
+other net.reactivated.fprint.device.setusername
+other org.dpkg.pkexec.update-alternatives
+other org.freedesktop.ModemManager1.Control
+other org.freedesktop.ModemManager1.Firmware
+other org.freedesktop.NetworkManager.checkpoint-rollback
+other org.freedesktop.NetworkManager.reload
+other org.freedesktop.NetworkManager.settings.modify.global-dns
+other org.freedesktop.NetworkManager.settings.modify.hostname
+other org.freedesktop.hostname1.*
+other org.freedesktop.locale1.set-keyboard
+other org.freedesktop.login1.*
+other org.freedesktop.network1.*
+other org.freedesktop.packagekit.package-eula-accept
+other org.freedesktop.resolve1.*
+other org.freedesktop.systemd1.*
+other org.freedesktop.timedate1.set-local-rtc
+other org.freedesktop.timesync1.*
+other org.freedesktop.udisks2.*
+other org.kde.drkonqi.saveCoreToFile
+other org.kde.ksysguard.processlisthelper.*
+other org.kde.ktexteditor6.katetextbuffer.savefile

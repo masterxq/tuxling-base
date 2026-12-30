@@ -5,8 +5,9 @@
  *
  * Settings (static, root only): defaults in /usr/share/tuxling/default/tuxling-fingerprint, then
  * /etc/lisbon/fingerprint.conf (a key there overrides the default), KEY=VALUE lines, '#' starts a comment.
- *   ADMIN=yes|no            fingerprint also for administrator prompts (polkit, sudo); default no
+ *   ADMIN=yes|no            fingerprint also for administrator commands (sudo); default no
  *   PIN_AFTER_HOURS=<n>     the fingerprint needs a PIN entry within the last n hours; 0 = off (default)
+ * Questions of polkit take the finger beside the PIN (keyhold-finger), with the rules of the lock screen.
  * The fingerprint works only after the PIN was entered once since the start of the session.
  *
  * Module arguments (one per line):
@@ -16,7 +17,7 @@
  *   not-ready
  *              reached when pam_fprintd reported itself unavailable: info message (no fingerprint enrolled, or the
  *              reader is not ready), PAM_AUTHINFO_UNAVAIL.
- *   admin      in common-auth before pam_fprintd: PAM_SUCCESS for the services polkit-1, sudo and sudo-i when ADMIN=yes
+ *   admin      in common-auth before pam_fprintd: PAM_SUCCESS for the services sudo and sudo-i when ADMIN=yes
  *              and the rules allow the fingerprint, otherwise PAM_IGNORE (the stack skips pam_fprintd).
  *   pin        in common-auth after pam_unix (reached only on success): for the screen locker's service "kde" it
  *              records the PIN entry (/run/user/<uid>/tuxling-fingerprint-pin, its mtime).
@@ -252,7 +253,7 @@ static bool service_is(pam_handle_t *pamh, const char *const *names)
 
 PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **argv)
 {
-	static const char *const admin_services[] = { "polkit-1", "sudo", "sudo-i", NULL };
+	static const char *const admin_services[] = { "sudo", "sudo-i", NULL };
 	static const char *const lock_screen[] = { "kde", NULL };
 	struct conf c;
 	enum text why;
