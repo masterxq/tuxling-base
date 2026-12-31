@@ -12,3 +12,6 @@ tuxling-fingerprint
 
 # Location from the Qualcomm modem
 tuxling-gnss-qcom
+
+# q6voiced: the voice session of a call and its state for the kernel (minimum version: package.sh)
+qcom-phone-utils
