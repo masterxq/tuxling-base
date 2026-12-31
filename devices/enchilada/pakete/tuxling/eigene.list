@@ -16,5 +16,6 @@ tuxling-gnss-qcom
 # q6voiced: the voice session of a call and its state for the kernel (minimum version: package.sh)
 qcom-phone-utils
 
-# IMS data service for voice over LTE; runs only with IMS_VOLTE=yes (/usr/share/tuxling/default/tuxling-ims)
+# IMS data service for voice over LTE and Wi-Fi calling; runs only with IMS_VOLTE=yes or IMS_VOWIFI=yes
+# (/usr/share/tuxling/default/tuxling-ims)
 81voltd
