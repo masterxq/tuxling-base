@@ -17,6 +17,10 @@ tuxling-scp-firmware-lisbon
 # ModemManager plugin mtk-eccci (theme modem): pocket-debs builds it together with modemmanager (recipe modemmanager), it
 # depends on exactly that version; an update of modemmanager brings the fitting plugin along
 lisbon-mm-plugin-mtk-eccci
+# Voice over LTE and Wi-Fi calling (theme modem): registration with the network, SIP and the tunnel over WLAN (imsd), and its calls in the
+# modem (lisbon-ims, own repository). Started with ModemManager, see /usr/share/tuxling/default/tuxling-ims; each SIM is switched in the settings
+imsd
+lisbon-ims
 # Kernel (package source tuxling): meta package of the newest kernel; its installation writes the
 # boot image to boot_<s> with tuxling-kernel-select
 linux-image-tuxling-lisbon
