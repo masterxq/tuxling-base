@@ -30,10 +30,11 @@ jobs:
           bash -n build.sh
           bash -n build/packages.sh
           for f in devices/*/package.sh; do bash -n "$f"; done
-      - name: Camera calibration and tuning (OnePlus 6)
+      - name: Camera calibration and tuning, speech tuning (OnePlus 6)
         run: |
           python3 devices/enchilada/test/camera-calibration-test.py
           python3 devices/enchilada/test/update-camera-tuning-test.py
+          python3 devices/enchilada/test/update-speech-tuning-test.py
       - name: Camera and speech tuning (Moto G60s)
         run: python3 devices/lisbon/test/update-camera-tuning-test.py
       - name: Build
