@@ -1,20 +1,27 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 --
--- lisbon: the speech of a call through a Bluetooth headset or hands-free set.
+-- The speech of a modem call through a Bluetooth headset or hands-free set.
 --
--- The modem speaks over PCM 2 of the sound card. For the receiver, loudspeaker
--- and wired headset the verb "Voice Call" connects PCM 2 with the codec in
--- hardware. The verb "Voice Call Bluetooth" connects PCM 2 with two memory
--- interfaces instead: its sink takes the uplink to the modem, its source gives
--- the downlink from the modem. This script
+-- The sound card has a verb "Voice Call Bluetooth" next to the verb "Voice
+-- Call" for the receiver, loudspeaker and wired headset. How the speech gets
+-- to the Bluetooth device depends on the phone (argument "path"):
+--  - "links" (default): the sink of the verb takes the uplink to the modem, its
+--    source gives the downlink from the modem; both are linked with the nodes
+--    of the Bluetooth device.
+--  - "offload": the verb connects the modem with the Bluetooth chip in
+--    hardware, the script only holds the voice link of the Bluetooth device up
+--    (bluetoothOffloadActive). The rate in hardware is the one of the codec on
+--    the air: mSBC takes the verb above, CVSD "Voice Call Bluetooth
+--    Narrowband".
+-- This script
 --  - selects that verb while a call is active, a Bluetooth device with a
 --    hands-free profile is connected and the call does not use the
 --    loudspeaker (the loudspeaker of the call UI selects a "Voice Call"
 --    profile with the speaker; turning it off again comes back here),
 --  - switches the Bluetooth device to its hands-free profile for the call and
 --    back to the profile it had before,
---  - links the nodes of the verb with the Bluetooth device directly (no
---    loopback in between) and makes the Bluetooth device the default sink, so
+--  - connects the call with the Bluetooth device (links directly between the
+--    nodes, no loopback in between, or the voice link) and makes the Bluetooth device the default sink, so
 --    the volume keys act on the headset and other sounds play there; while the
 --    call uses the card with a Bluetooth device connected, the sink of the card
 --    is the default sink. After the call the default sink configured before
@@ -40,12 +47,18 @@
 log = Log.open_topic ("s-device")
 cutils = require ("common-utils")
 
+args = ...
+args = args and args:parse () or {}
+offload = args.path == "offload"
+
 VERB = "Voice Call Bluetooth"
+VERB_NARROWBAND = "Voice Call Bluetooth Narrowband"
 DEBOUNCE_MS = 100
 
 in_call = false
-links = nil		-- links of the call { key, ... }
-bt_restore = {}		-- bluez device bound-id -> profile name before the call
+links = nil		-- connection of the call: links { key, ... } or voice link { key, device = bound-id }
+bt_restore = {}		-- bluez device bound-id -> profile name before the call, "" = the best one for music
+bt_new = {}		-- bluez device bound-id -> connected during a call
 bt_order = {}		-- bluez device bound-id -> sequence of connection
 bt_seq = 0
 call_bt = nil		-- bound-id of the Bluetooth device the call runs on
@@ -87,7 +100,7 @@ function currentProfile (dev)
 end
 
 function setProfile (dev, profile)
-  log:info (dev, "lisbon-bt-anruf: profile " .. profile.name)
+  log:info (dev, "tuxling-bt-modem-call: profile " .. profile.name)
   dev:set_params ("Profile", Pod.Object {
     "Spa:Pod:Object:Param:Profile", "Profile",
     index = profile.index,
@@ -118,6 +131,10 @@ function headsetProfile (dev)
     end
   end
   return best
+end
+
+function isBtVerb (name)
+  return name == VERB or name == VERB_NARROWBAND
 end
 
 function cardDevice ()
@@ -166,7 +183,7 @@ end
 function fallbackProfile (card)
   local best = nil
   for _, p in ipairs (enumProfiles (card)) do
-    if p.name:find ("^Voice Call") and p.name ~= VERB and not p.name:find ("Speaker") and
+    if p.name:find ("^Voice Call") and not isBtVerb (p.name) and not p.name:find ("Speaker") and
         p.available ~= "no" and (best == nil or p.priority > best.priority) then
       best = p
     end
@@ -288,7 +305,7 @@ function publishRoutes (card, cur, bt)
     table.insert (routes, Json.Object { id = "bt", name = bt.properties ["device.description"] or "" })
   end
   publish (ROUTES, "Spa:String:JSON", Json.Array (routes):get_data ())
-  publish (ROUTE, "Spa:String", cur.name == VERB and "bt" or
+  publish (ROUTE, "Spa:String", isBtVerb (cur.name) and "bt" or
       cur.name:find ("Speaker") and "speaker" or wired_id)
 end
 
@@ -305,7 +322,7 @@ function restoreDefault ()
   if cur ~= saved.ours then
     return
   end
-  log:info ("lisbon-bt-anruf: default sink of before the call")
+  log:info ("tuxling-bt-modem-call: default sink of before the call")
   if saved.previous then
     metadata:set (0, DEFAULT_SINK, "Spa:String:JSON", saved.previous)
   else
@@ -333,16 +350,67 @@ function link (out_node, out_port, in_node, in_port)
   })
   l:activate (Feature.Proxy.BOUND, function (_, e)
     if e then
-      log:warning ("lisbon-bt-anruf: link failed: " .. tostring (e))
+      log:warning ("tuxling-bt-modem-call: link failed: " .. tostring (e))
     end
   end)
   return l
 end
 
+function setVoiceLink (dev, active)
+  dev:set_params ("Props", Pod.Object {
+    "Spa:Pod:Object:Param:Props", "Props", bluetoothOffloadActive = active
+  })
+end
+
+-- an application can still use the voice link after the call
+function voiceLinkUsed (dev)
+  for node in nodes_om:iterate {
+    Constraint { "device.id", "=", tostring (dev ["bound-id"]), type = "pw" },
+    Constraint { "api.bluez5.profile", "#", "headset-head-unit*", type = "pw" },
+  } do
+    if node.state == "running" then
+      return true
+    end
+  end
+  return false
+end
+
 function stopLinks ()
-  if links then
-    log:info ("lisbon-bt-anruf: links off")
+  if links and links.device then
+    local dev = devices_om:lookup { Constraint { "bound-id", "=", links.device, type = "gobject" } }
+    links = nil
+    if dev and not voiceLinkUsed (dev) then
+      log:info (dev, "tuxling-bt-modem-call: voice link off")
+      setVoiceLink (dev, false)
+    end
+  elseif links then
+    log:info ("tuxling-bt-modem-call: links off")
     links = nil	-- dropping the proxies destroys the links
+  end
+end
+
+-- the verb of the codec, then the voice link
+function startOffload (card, cur, bt)
+  local bt_sink = deviceNode (bt, "Audio/Sink")
+  if not bt_sink then
+    return	-- not there yet, again when it appears
+  end
+  local verb = findProfile (card, bt_sink.properties ["api.bluez5.codec"] == "cvsd" and VERB_NARROWBAND or VERB)
+  if verb and cur.name ~= verb.name then
+    setProfile (card, verb)
+    return
+  end
+  -- a change of the codec makes new nodes and takes the voice link down
+  local key = tostring (bt_sink ["bound-id"])
+  if links and links.key == key then
+    return
+  end
+  log:info (bt, "tuxling-bt-modem-call: voice link on")
+  links = { key = key, device = bt ["bound-id"] }
+  setVoiceLink (bt, true)
+  setCallDefault (bt_sink.properties ["node.name"])
+  if saved_default then
+    saved_default.bt = bt_sink.properties ["node.name"]
   end
 end
 
@@ -374,7 +442,7 @@ function startLinks (card, bt)
     return
   end
   stopLinks ()
-  log:info ("lisbon-bt-anruf: links " .. card_source.properties ["node.name"] .. " -> " ..
+  log:info ("tuxling-bt-modem-call: links " .. card_source.properties ["node.name"] .. " -> " ..
       bt_sink.properties ["node.name"] .. ", " .. bt_source.properties ["node.name"] .. " -> " ..
       card_sink.properties ["node.name"])
   links = {
@@ -404,18 +472,30 @@ function setCardDefault (card, profile)
   setCallDefault (sink.properties ["node.name"])
 end
 
+function musicProfile (dev)
+  local best = nil
+  for _, p in ipairs (enumProfiles (dev)) do
+    if p.name ~= "off" and not isHeadsetProfile (p) and p.available ~= "no" and
+        (best == nil or p.priority > best.priority) then
+      best = p
+    end
+  end
+  return best
+end
+
 function restoreBt ()
   for id, name in pairs (bt_restore) do
     local dev = devices_om:lookup { Constraint { "bound-id", "=", id, type = "gobject" } }
     if dev then
       local cur = currentProfile (dev)
-      local p = findProfile (dev, name)
-      if p and cur and cur.name ~= name then
+      local p = name == "" and musicProfile (dev) or findProfile (dev, name)
+      if p and cur and cur.name ~= p.name then
         setProfile (dev, p)
       end
     end
   end
   bt_restore = {}
+  bt_new = {}
 end
 
 function evaluate ()
@@ -436,7 +516,7 @@ function evaluate ()
     bt = nil
   end
 
-  if cur.name ~= VERB then
+  if not isBtVerb (cur.name) then
     stopLinks ()
     if in_call and bt and cur.name:find ("^Voice Call") and not cur.name:find ("Speaker") then
       setProfile (card, findProfile (card, VERB))
@@ -484,7 +564,14 @@ function evaluate ()
     setProfile (bt, hp)
     return
   end
-  startLinks (card, bt)
+  if bt_new [id] and bt_restore [id] == nil then
+    bt_restore [id] = ""	-- it came up with the hands-free profile because of the call
+  end
+  if offload then
+    startOffload (card, cur, bt)
+  else
+    startLinks (card, bt)
+  end
 end
 
 -- A call that was active when WirePlumber started can have been announced
@@ -506,7 +593,7 @@ function schedule ()
 end
 
 SimpleEventHook {
-  name = "device/lisbon-bt-anruf-keep-headset",
+  name = "device/tuxling-bt-modem-call-keep-headset",
   before = "restore-profile@autoswitch-bluetooth-profile",
   interests = {
     EventInterest {
@@ -515,8 +602,30 @@ SimpleEventHook {
   },
   execute = function (event)
     if call_bt and tostring (event:get_data ("device-id")) == tostring (call_bt) then
-      log:info ("lisbon-bt-anruf: device " .. tostring (call_bt) .. " stays in the hands-free profile")
+      log:info ("tuxling-bt-modem-call: device " .. tostring (call_bt) .. " stays in the hands-free profile")
       event:stop_processing ()
+    end
+  end
+}:register ()
+
+-- a sound of an application on the Bluetooth device ends: the call still needs the voice link
+SimpleEventHook {
+  name = "device/tuxling-bt-modem-call-keep-voice-link",
+  after = "monitor/bluez/set-offload-active",
+  interests = {
+    EventInterest {
+      Constraint { "event.type", "=", "node-state-changed" },
+      Constraint { "api.bluez5.profile", "#", "headset-head-unit*" },
+      Constraint { "device.id", "+" },
+    },
+  },
+  execute = function (event)
+    if links and links.device and
+        event:get_subject ().properties ["device.id"] == tostring (links.device) then
+      local dev = devices_om:lookup { Constraint { "bound-id", "=", links.device, type = "gobject" } }
+      if dev then
+        setVoiceLink (dev, true)
+      end
     end
   end
 }:register ()
@@ -525,6 +634,7 @@ devices_om:connect ("object-added", function (_, dev)
   if dev.properties ["device.api"] == "bluez5" then
     bt_seq = bt_seq + 1
     bt_order [dev ["bound-id"]] = bt_seq
+    bt_new [dev ["bound-id"]] = in_call
     forgetWanted ()	-- a device connected during the call takes it
   end
   dev:connect ("params-changed", function (_, id)
@@ -537,6 +647,7 @@ end)
 devices_om:connect ("object-removed", function (_, dev)
   bt_order [dev ["bound-id"]] = nil
   bt_restore [dev ["bound-id"]] = nil
+  bt_new [dev ["bound-id"]] = nil
   schedule ()
 end)
 metadata_om:connect ("object-added", function (_, metadata)
