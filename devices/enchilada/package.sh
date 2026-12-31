@@ -2,6 +2,8 @@
 # Package tuxling-enchilada (OnePlus 6, SDM845), read by build/packages.sh: files/ and the charging screen.
 DEVICE_NAME="OnePlus 6 (enchilada)"
 DEVICE_ARCH=arm64
+# A modem object per SIM (60-enchilada-modem.rules) needs the plugin qcom-soc of pocket-debs
+DEVICE_FIELDS="Breaks: modemmanager (<< 1.24.2-2+pd19)"
 device_build() {
 	export DEB_BUILD_MAINT_OPTIONS=hardening=+all
 	eval "$(dpkg-buildflags --export=sh)"
