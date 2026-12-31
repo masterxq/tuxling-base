@@ -4,7 +4,8 @@
 v4l2-request-va-driver
 # Speech firmware of the HiFi3 (project mt6785-voice-dsp, own repository; pocket-debs recipe mt6785-voice-dsp-firmware):
 # microphone path for calls with high pass, echo cancellation, noise suppression and gain control, as
-# /usr/lib/firmware/mediatek/mt6785-voip.bin; the module option native_voip in modprobe.d requires it
+# /usr/lib/firmware/mediatek/mt6785-voip.bin; only used with the module option
+# native_voip=1 of mt6785_adsp, which is off: the speaker needs the HiFi3
 mt6785-voice-dsp-firmware
 # Speech path of the modem in a call (project ccci-speech, own repository): speech on/off through /dev/ccci_aud,
 # hostless PCM, speech parameters into the modem, call volume and mute; unit ccci-speech.service (theme ton),
