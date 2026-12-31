@@ -1,25 +1,31 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: GPL-3.0-or-later
-# keymaster-files - the files of the manufacturer the Keymaster HAL needs (lisbon-keymaster.service).
+# stock-files - files of the manufacturer that Linux needs on this phone, for lisbon-keymaster-files.service and
+# lisbon-speaker-files.service.
 #
 # They are in no package. The installer puts them into the stock data; a phone that was installed before takes them once
 # from its own Android and keeps a copy with the data of Linux, so that Android may go later. Which files, their size and
-# sha256 are in keymaster.files; nothing but the checksum of each file decides, no version and no metadata.
+# sha256 are in a list; nothing but the checksum of each file decides, no version and no metadata.
 #
-# Sources, the first with a file that fits counts:
-#   stock data (/run/lisbon-stock), the own copy (/var/lib/lisbon-keymaster/files), the partitions, which are only read:
+#   stock-files --list FILE --stock DIR --store DIR [--link PATH] [--need TEXT]
+#     --list    lines: sha256, size, path in the folder, source
+#     --stock   folder with these files in the stock data (/run/lisbon-stock), only read
+#     --store   the own copy. The whole folder belongs to this program
+#     --link    make this link to the folder that has all files, no link if there is none
+#     --need    what does not work without them, for the journal
+#
+# Sources, the first with a file that fits counts: the stock data, the own copy, the partitions, which are only read:
 #     vendor/<path>    file in a logical partition vendor_<slot> in super (ext4, read with debugfs, no mount). Every copy of
 #                      the metadata is tried: they may name areas that hold something else by now
 #     ramdisk/<path>   file in a gzip cpio in boot_<slot>
 #     image/<name>     start of the partition <name>_<slot>, first of the slot of Linux
 #
-# Result: the link /run/lisbon-keymaster-files/files to a folder that has all of them, or no link and one line for each
-# missing file in the journal. The copy is made beside and renamed when it is complete and on the disk.
+# If files are missing, nothing is copied and there is one line for each of them in the journal. The copy is made beside
+# and renamed when it is complete and on the disk.
 #
-# Exit code 1: files are missing. That is no failure of the system, the unit ignores it and tries with every start.
+# Exit code 1: files are missing. That is no failure of the system, the units ignore it and try again.
 #
-#   keymaster-files [--stock DIR] [--store DIR] [--link PATH] [--partitions DIR] [--list FILE] [--slot a|b]
-#        other places, for tests; --partitions: a folder with one file or device per partition name
+# For tests: --partitions DIR (a folder with one file or device per partition name), --slot a|b
 import argparse
 import hashlib
 import os
@@ -227,6 +233,8 @@ def write(store, files, content):
 
 
 def point(link, target):
+    if not link:
+        return
     new = link + ".new"
     if os.path.lexists(new):
         os.unlink(new)
@@ -245,11 +253,12 @@ def slot_of_linux():
 def main():
     os.umask(0o022)
     options = argparse.ArgumentParser()
-    options.add_argument("--stock", default="/run/lisbon-stock/fingerabdruck/keymaster")
-    options.add_argument("--store", default="/var/lib/lisbon-keymaster/files")
-    options.add_argument("--link", default="/run/lisbon-keymaster-files/files")
+    options.add_argument("--list", required=True)
+    options.add_argument("--stock", required=True)
+    options.add_argument("--store", required=True)
+    options.add_argument("--link")
+    options.add_argument("--need", default="what needs them does not work")
     options.add_argument("--partitions")
-    options.add_argument("--list", default="/usr/lib/lisbon/keymaster.files")
     options.add_argument("--slot", default=slot_of_linux())
     options = options.parse_args()
     with open(options.list, encoding="ascii") as file:
@@ -274,8 +283,8 @@ def main():
     for path in missing:
         log(f"not found on this phone: {path}")
     if missing:
-        log(f"{len(missing)} of {len(files)} files of the manufacturer are missing: keyhold cannot protect anybody with the security "
-            "chip. The installer brings them along (repair).")
+        log(f"{len(missing)} of {len(files)} files of the manufacturer are missing: {options.need}. The installer brings them along "
+            "(repair).")
         return 1
     try:
         write(options.store, files, content)

@@ -1,0 +1,5 @@
+# Files of the manufacturer for the speaker protection in the audio DSP (stock-files, lisbon-speaker-files.service):
+# sha256, size, path in the folder, source. The same in the stock data of the installer (component firmware-ton).
+# Parameters of the protection for each use, and the limits for battery voltage and temperature
+22e597411d4d71c3fb73a214d445729004a0e05df2d35e431c859fa807e3bf45 35328 AW_DSP.bin vendor/etc/smartpa_param/AW_DSP.bin
+97fc615c7410b893f8b50cb56a30ad10fd4bc2c0c5b35e17b927fe53c8a4f7bd 276 aw882xx_monitor.bin vendor/firmware/awinic/aw882xx_monitor.bin

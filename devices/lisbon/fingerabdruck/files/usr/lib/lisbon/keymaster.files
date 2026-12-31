@@ -1,4 +1,4 @@
-# Files of the manufacturer for lisbon-keymaster.service (keymaster-files): sha256, size, path in the folder, source.
+# Files of the manufacturer for lisbon-keymaster.service (stock-files): sha256, size, path in the folder, source.
 # The same in the stock data of the installer (component keymaster-laufzeit), and in Android S3RLS32.114-25-9 to -25-13.
 105e41fbd29b3a04243877c578bcb49015a24432cf96f3b42778bf860d3b1e7c 106096 bin/hw/android.hardware.keymaster@4.1-service.trustonic vendor/bin/hw/android.hardware.keymaster@4.1-service.trustonic
 bfcda10b9bb4f9cf174c32130cb416e14801b1f932bcebf14112f9bc38e0e478 161664 lib64/android.hardware.keymaster@3.0.so vendor/lib64/android.hardware.keymaster@3.0.so
