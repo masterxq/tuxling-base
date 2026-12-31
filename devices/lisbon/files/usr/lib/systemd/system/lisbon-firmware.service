@@ -1,7 +1,7 @@
 [Unit]
 Description=lisbon: provide the calibration data from the own partitions
 Documentation=file:/usr/lib/lisbon/firmware-holen
-# The drivers load the calibration data (nvdata, nvcfg) with request_firmware() from /usr/lib/firmware/updates, gen4m and
+# The drivers load the calibration data (nvdata, nvcfg, persist) with request_firmware() from /usr/lib/firmware/updates, gen4m and
 # the sensor hub already when udev loads them at the cold start; therefore before the device events are triggered.
 # Firmware of the manufacturer comes from the stock data (/run/lisbon-stock/firmware).
 # If everything is there, the service ends after a few milliseconds.

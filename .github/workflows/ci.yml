@@ -39,6 +39,7 @@ jobs:
       - name: Files of the manufacturer from the phone (Moto G60s)
         run: |
           python3 devices/lisbon/test/stock-files-test.py
+          sh devices/lisbon/test/firmware-holen-test.sh
       - name: Build
         id: build
         run: |
