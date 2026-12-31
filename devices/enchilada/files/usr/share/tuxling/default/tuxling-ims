@@ -1,3 +1,4 @@
 # Voice over IMS this phone can do, read by ModemManager, 81voltd and 81voltd-wlan; own values in /etc/default/tuxling-ims (same keys, read after this file).
-IMS_VOLTE=no
-IMS_VOWIFI=no
+# Offered is not switched on: that is a setting for each SIM card, off unless the user chooses it.
+IMS_VOLTE=yes
+IMS_VOWIFI=yes
