@@ -4,8 +4,9 @@ DEVICE_NAME="OnePlus 6 (enchilada)"
 DEVICE_ARCH=arm64
 # A modem object per SIM (60-enchilada-modem.rules) needs the plugin qcom-soc of pocket-debs. The calibrated voice
 # processing (UCM verbs for calls) needs a q6voiced that reports the answer of a call: without it the echo canceller
-# never starts to work
-DEVICE_FIELDS="Breaks: modemmanager (<< 1.24.2-2+pd19), qcom-phone-utils (<< 0.4.5.git20260709.0e691af-0pd6)"
+# never starts to work, and the mute switch is not reset after a call. The change of the microphone in a muted call
+# needs a libspa that keeps the switch (enchilada-call-mute.lua)
+DEVICE_FIELDS="Breaks: modemmanager (<< 1.24.2-2+pd19), qcom-phone-utils (<< 0.4.5.git20260709.0e691af-0pd6), libspa-0.2-modules (<< 1.6.12-1+pd8)"
 device_build() {
 	export DEB_BUILD_MAINT_OPTIONS=hardening=+all
 	eval "$(dpkg-buildflags --export=sh)"
