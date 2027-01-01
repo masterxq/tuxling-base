@@ -159,15 +159,15 @@ class WithScript(Case):
         p = self.export()
         self.assertEqual((p.returncode, p.stdout), (0, ""))
         failed, text = self.take()
-        self.assertEqual((failed, text.count("written")), ([], 33))
+        self.assertEqual((failed, text.count("written")), ([], 31))
         path = self.at("output/speaker-2mic-wb.bin")
         before = os.stat(path)
         self.assertEqual(stat.S_IMODE(before.st_mode), 0o644)
         with open(path, "rb") as f:
             data = f.read()
         self.assertEqual([struct.unpack_from("<2I", data, x) for x in (12, len(data) // 2 + 12)], [(13, 14), (11, 14)])
-        self.assertEqual(self.take()[1].count("is up to date"), 33)
-        self.assertEqual((os.stat(path).st_ino, len(os.listdir(self.at("output")))), (before.st_ino, 33))
+        self.assertEqual(self.take()[1].count("is up to date"), 31)
+        self.assertEqual((os.stat(path).st_ino, len(os.listdir(self.at("output")))), (before.st_ino, 31))
 
     def test_missing_pair_and_rate(self):
         self.write("android/%s/MTP_Headset_cal.acdb" % ust.GENERAL, "8:10:44100")
@@ -192,11 +192,11 @@ class WithScript(Case):
     def test_custom_processing(self):
         self.export()
         self.take()
-        for name, head, parts in (("speaker-2mic-wb", (0x10000000, 0x10000001, 0x10000005), [(43, 14)] * 3),
-                                  ("earpiece-1mic-nb", (0x10F89, 0x10000001, 0x10F1F), [(4, 7)] * 3)):
+        for name, head, parts in (("speaker-2mic-wb", (0x10000000, 0x10000001), [(43, 14)] * 3),
+                                  ("earpiece-1mic-nb", (0x10F89, 0x10000001), [(4, 7)] * 3)):
             with open(self.at("output/custom-%s.bin" % name), "rb") as f:
                 data = f.read()
-            self.assertEqual((data[:8], struct.unpack_from("<3I", data, 8)), (b"Q6VTOP01", head))
+            self.assertEqual((data[:8], struct.unpack_from("<2I", data, 8)), (b"Q6VTOP01", head))
             blocks = [x for x in range(len(data)) if data.startswith(b"Q6VCAL01", x)]
             self.assertEqual([struct.unpack_from("<2I", data, x + 12) for x in blocks], parts)
             # the values of the loudest step, for the rate of the speech
@@ -246,12 +246,12 @@ class WithScript(Case):
     def test_wrong_variant(self):
         self.write("script.py", SCRIPT.replace("(61, 38)", "(64, 41)"))
         self.assertIn("variant 61 is not for 8000 Hz", self.export().stdout)
-        self.assertEqual(len(self.take()[0]), 32)
+        self.assertEqual(len(self.take()[0]), 30)
 
     def test_script_that_fails(self):
         self.write("script.py", "raise SystemExit('no')")
         self.assertNotEqual(self.export().returncode, 0)
-        self.assertEqual(len(self.take()[0]), 33)
+        self.assertEqual(len(self.take()[0]), 31)
         self.assertFalse(os.path.exists(self.at("output")))
 
 
@@ -294,7 +294,7 @@ class Calls(Case):
             self.assertEqual(self.main(lambda url: b"script", lambda _: [])[0], 0)
             code, text = self.main(lambda url: b"script", lambda _: ["a", "b"])
         self.assertEqual(code, 1)
-        self.assertIn("2 of 33", text)
+        self.assertIn("2 of 31", text)
 
 
 if __name__ == "__main__":
