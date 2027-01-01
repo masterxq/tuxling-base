@@ -399,6 +399,8 @@ datensim_profil() (
 	case "$n" in 1|2) ;; *) return 2 ;; esac
 	case "$uuid" in *[!0-9a-fA-F-]*) return 2 ;; esac
 	printf '%s\n' "$uuid" | grep -Eq '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' || return 2
+	# A change of cards that failed comes first. Someone waits here, so not for the end of a call.
+	[ ! -e "$KARTEN_AUFTRAG" ] || karten_wechsel 10 || return 1
 	wechsel_sperre || return 1
 	[ "$(conf datensim_oberflaeche an)" = an ] && [ "$(karten)" = 12 ] &&
 		[ ! -e "$RUN/karten-neu" ] && [ ! -e "$KARTEN_AUFTRAG" ] || return 1
@@ -573,6 +575,8 @@ objekte_nachproben() {
 	done
 }
 
+# karten_wechsel [seconds to wait for the end of a call]
+# If it fails the order stays, and lisbon-modem-karten.service tries again.
 karten_wechsel() (
 	wechsel_sperre || return 1
 	case "$(cat "$RUN/modus" 2>/dev/null)" in
@@ -585,7 +589,7 @@ karten_wechsel() (
 	[ -e "$KARTEN_AUFTRAG" ] || return 0
 	n=$(karten "$KARTEN_AUFTRAG")
 	case "$n" in 0|1|2|12) ;; *) return 1 ;; esac
-	wechsel "$n" automatisch 3600 && rm -f "$KARTEN_AUFTRAG"
+	wechsel "$n" automatisch "${1:-3600}" && rm -f "$KARTEN_AUFTRAG"
 )
 
 # Restore the previous pair only while it is still present. A new call
