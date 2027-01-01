@@ -96,6 +96,11 @@ device_package() {
 	install -m 755 "$DE/audio/lisbon-audio" "$K/usr/lib/lisbon/audio/"
 	install -m 644 "$DE"/audio/*.wav "$K/usr/lib/lisbon/audio/"
 	ln -sfn ../lib/lisbon/audio/lisbon-audio "$K/usr/sbin/lisbon-audio"
+	# files of the manufacturer: links to the copy lisbon-speaker-files.service makes, no file until then
+	install -d -m 755 "$K/usr/lib/firmware/updates"
+	sed 's/#.*//' "$DE/files/usr/lib/lisbon/speaker.files" | while read -r _ _ b _; do
+		[ -z "$b" ] || ln -s "/var/lib/lisbon-speaker/files/$b" "$K/usr/lib/firmware/updates/$b"
+	done
 	# Modem (topic modem): units, rules and scripts from modem/files, lisbon-mdinit and lisbon-modem-fsd
 	tree "$DE/modem/files" "$K"
 	ln -sfn ../lib/lisbon/modem/lisbon-modem "$K/usr/sbin/lisbon-modem"

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# firmware-holen - copies the calibration data of this device from its own partitions (nvdata, nvcfg) to
+# firmware-holen - copies the calibration data of this device from its own partitions (nvdata, nvcfg, persist) to
 # /usr/lib/firmware/updates. They are not in the image but are read on the device (read-only:
 # debugfs -c, no mount, no journal replay). The drivers load them with the normal request_firmware().
 # Firmware of the manufacturer does not come from here but from the stock data (/run/lisbon-stock/firmware,
@@ -12,7 +12,8 @@
 #
 # Lists: /usr/lib/lisbon/firmware/*.liste (own ones below /etc/lisbon/firmware/ win with the same name).
 # Line: <source> <path in the source> <target relative to /usr/lib/firmware/updates> [<bytes>]
-#   source   partition name (PARTNAME, e.g. nvdata) of a partition with ext4
+#   source   partition name (PARTNAME, e.g. nvdata) of a partition with ext4; with "-" in front the phone may lack the
+#            file: that is reported, but is no error
 #   bytes    take only the first <bytes> bytes
 # State: /var/lib/lisbon/firmware.stand (checksum of the lists); log to the journal.
 # LISBON_ROOT=<dir> works against another root directory (test on the PC, with LISBON_BLOCK=<dir> as /sys/class/block).
@@ -62,7 +63,8 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/firmware-holen.XXXXXX") || exit 1
 trap 'rm -rf "$TMP"' EXIT
 fehler=0 neu=0
 for q in $(eintraege | awk '{print $1}' | sort -u); do
-	quelle "$q" || { fehler=$((fehler + 1)); continue; }
+	f=1; [ "${q#-}" = "$q" ] || f=0
+	quelle "${q#-}" || { fehler=$((fehler + f)); continue; }
 	eintraege | awk -v q="$q" '$1 == q' > "$TMP/liste"
 	i=0
 	while read -r _ p z b; do
@@ -71,12 +73,12 @@ for q in $(eintraege | awk '{print $1}' | sort -u); do
 		[ "$MODUS" != --neu ] && [ -s "$ZIEL/$z" ] && continue
 		rm -f "$TMP/$i"
 		debugfs -c -R "dump $p $TMP/$i" "$QUELLE" >/dev/null 2>&1
-		[ -s "$TMP/$i" ] || { log "$q:$p missing"; fehler=$((fehler + 1)); continue; }
+		[ -s "$TMP/$i" ] || { log "${q#-}:$p missing"; fehler=$((fehler + f)); continue; }
 		if [ -n "${b:-}" ]; then head -c "$b" "$TMP/$i" > "$TMP/$i.k" && mv "$TMP/$i.k" "$TMP/$i"; fi
 		mkdir -p "$(dirname "$ZIEL/$z")"
 		install -m 644 "$TMP/$i" "$ZIEL/$z.neu" && mv "$ZIEL/$z.neu" "$ZIEL/$z" || { fehler=$((fehler + 1)); continue; }
 		neu=$((neu + 1))
-		log "$z ($(stat -c %s "$ZIEL/$z") bytes) from $q"
+		log "$z ($(stat -c %s "$ZIEL/$z") bytes) from ${q#-}"
 	done < "$TMP/liste"
 done
 [ "$MODUS" = --zeige ] && exit 0

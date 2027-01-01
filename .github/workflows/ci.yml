@@ -37,6 +37,10 @@ jobs:
           python3 devices/enchilada/test/update-speech-tuning-test.py
       - name: Camera and speech tuning (Moto G60s)
         run: python3 devices/lisbon/test/update-camera-tuning-test.py
+      - name: Files of the manufacturer from the phone (Moto G60s)
+        run: |
+          python3 devices/lisbon/test/stock-files-test.py
+          sh devices/lisbon/test/firmware-holen-test.sh
       - name: Build
         id: build
         run: |
