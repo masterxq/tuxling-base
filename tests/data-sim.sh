@@ -17,6 +17,11 @@ nmcli() {
 			for f in $(cat "$tmp/active"); do echo "$f:gsm"; done
 			return 0
 		fi
+		# the APN detection adds a profile between the decision and the writing
+		if [ -e "$tmp/add" ]; then
+			echo >> "$tmp/add"
+			[ "$(wc -l < "$tmp/add")" != 2 ] || profile N 202 no
+		fi
 		(cd "$tmp/p" && for f in *.sim; do echo "${f%.sim}:gsm"; done; echo "wlan:802-11-wireless") ;;
 	-g:gsm.sim-id) cat "$tmp/p/$6.sim" ;;
 	-g:gsm.device-id) cat "$tmp/p/$6.dev" ;;
@@ -179,6 +184,19 @@ new "ended connection of a card that is not the data SIM any more"
 cards 101 202; echo A > "$tmp/active"; cards 303 202
 echo yes > "$tmp/p/B.auto"; : > "$tmp/links"
 cards 101 202; [ ! -s "$tmp/links" ] || fail "connected"
+
+new "profile added while the rules run"
+cards 101 -; : > "$tmp/writes"; : > "$tmp/add"
+icc1=101 icc2=202 dev1=port1 dev2=port2; data_sim_decide 12 1 keep
+rc=0; data_sim_apply 2>/dev/null || rc=$?
+[ $rc = 2 ] && [ ! -s "$tmp/writes" ] || fail "returned $rc"
+rm "$tmp/p/"N.*; : > "$tmp/add"; cards 101 202 2>/dev/null; expect 1 A 0
+[ "$(cat "$tmp/p/N.dev")" = port2 ] || fail "new profile not bound"
+rm "$tmp/add"
+new "run taken back: connected again"
+cards 101 202; echo B > "$tmp/active"
+(data_sim_save() { return 1; }; data_sim_update 12 1) && fail "no error"
+[ "$(tr '\n' ' ' < "$tmp/links")" = "down B up B " ] || fail "not connected again"
 
 new "remembered card forgotten: the default slot"
 cards 202 101; expect 2 A 0

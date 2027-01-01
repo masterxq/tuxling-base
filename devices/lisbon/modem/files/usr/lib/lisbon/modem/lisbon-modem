@@ -424,12 +424,23 @@ rollen_sichern() (
 		echo "datenkarte=$dat"
 	} > "$KARTEN_ALT.neu" && mv "$KARTEN_ALT.neu" "$KARTEN_ALT"
 )
-# The remembered data card of older versions was in $KARTEN_ALT.
+# The APN detection adds the profile of a new card while its slot is taken over: decide again. The data slot has to
+# stay, the calls were checked and ModemManager was stopped for it.
+rollen_erneut() {
+	alt_dat=$dat
+	rollen_ermitteln "$1" keep || return 1
+	[ "$1" != 0 ] || dat=${owner:-$dat}
+	[ "$dat" = "$alt_dat" ]
+}
+# The remembered data card of older versions was in $KARTEN_ALT. A stand-in for a missing one is noted as switched off:
+# when it connects by itself, the user switched mobile data on for it.
 datenkarte_uebernehmen() (
 	[ ! -e "$DATA_SIM_STATE" ] && id=$(gespeichert daten_id) && [ -n "$id" ] || return 0
+	letzte=$(gespeichert letzte_daten_id) ersatz=
+	[ "$letzte" = "$id" ] || ersatz=$letzte
 	umask 077
 	mkdir -p "$(dirname "$DATA_SIM_STATE")" &&
-		printf 'data_sim=%s\nlast=%s\noff=\n' "$id" "$(gespeichert letzte_daten_id)" > "$DATA_SIM_STATE"
+		printf 'data_sim=%s\nlast=%s\noff=%s\n' "$id" "$letzte" "$ersatz" > "$DATA_SIM_STATE"
 )
 # data card and card changes one after the other (lock until the end of the call)
 wechsel_sperre() {
@@ -543,7 +554,8 @@ wechsel() (
 	if [ "$owner" != "$dat" ] || [ "$2" != automatisch ]; then
 		guard=1
 		anruf_abwarten "$3" Kartenwechsel "$1" || return 1
-		data_sim_unchanged || { err "profile selection changed"; return 1; }
+		data_sim_unchanged || { [ "$2" = automatisch ] && rollen_erneut "$1"; } ||
+			{ err "profile selection changed"; return 1; }
 	fi
 	mm_kennungen "$1" && [ "$snapshot" = "$icc1:$icc2:$dev1:$dev2" ] || return 1
 	if [ -n "$guard" ]; then
@@ -566,7 +578,11 @@ wechsel() (
 		done
 		backup=$tmpdir
 	fi
-	data_sim_apply || return 1
+	versuch=1
+	until data_sim_apply; do
+		[ $? = 2 ] && [ "$2" = automatisch ] && [ $versuch -lt 4 ] && rollen_erneut "$1" || return 1
+		versuch=$((versuch + 1))
+	done
 	if [ "$2" != automatisch ]; then
 		konfig_setzen datenkarte "$dat" || return 1
 		dat_v=$dat
