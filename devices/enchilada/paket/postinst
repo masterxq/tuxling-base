@@ -13,6 +13,8 @@ configure)
 		systemctl --no-block start tuxling-camera-firmware.service || true
 		# newest tuning of the cameras, in the background after apt
 		systemctl --no-block restart tuxling-camera-tuning.service || true
+		# the same for the speech in calls
+		systemctl --no-block restart tuxling-speech-tuning.service || true
 	fi
 	;;
 esac
