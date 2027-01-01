@@ -6,8 +6,6 @@ mobian-plasma-mobile-base
 # omacam of eigene.list replaces plasma-camera (dependency of plasma-mobile-full; Provides/Conflicts)
 mobian-plasma-mobile
 qmlkonsole
-# browser of the Plasma Mobile user interface (QtWebEngine)
-angelfish
 # screenshot (lisbon: also through the fourth key, /usr/lib/lisbon/bildschirmfoto)
 kde-spectacle
 # phone and SMS (ModemManager): dialer with its services, messages
