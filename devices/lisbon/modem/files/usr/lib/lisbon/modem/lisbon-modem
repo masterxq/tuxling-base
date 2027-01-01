@@ -58,6 +58,7 @@ NV=/var/lib/lisbon-modem/nv
 DBG=/sys/kernel/debug/lisbon-modem
 B=/usr/lib/lisbon/modem
 ND=$NV/nvdata/md/NVRAM/NVD_DATA
+PLUGIN=/usr/lib/aarch64-linux-gnu/ModemManager/libmm-plugin-mtk-eccci.so
 
 err() { echo "lisbon-modem: ERROR: $*" >&2; }
 mask() { sed -E -e 's/^\[ *([0-9]+)\.([0-9]{3})[0-9]{3}\]/[\1.\2]/' \
@@ -130,6 +131,9 @@ modus_start() {
 	else m=dual; fi
 	echo "$m" > $RUN/modus
 	rm -rf $RUN/mux $RUN/netz $RUN/rollen $RUN/karten $RUN/karten-neu "$KARTEN_AUFTRAG" $RUN/karten-ruhe
+	# A channel for the SIM card of each SIM (registration at IMS), only for a plugin that knows it: an older one would
+	# take it for one more AT port. lisbon-mdinit reads the file when it sets up the multiplexer.
+	if grep -qs ID_MM_MTK_ECCCI_CARD $PLUGIN; then : > $RUN/card-channels; else rm -f $RUN/card-channels; fi
 	case $m in dual*) v=0 ;; *) v=1 ;; esac
 	[ -w $WWAN_AT ] && echo $v > $WWAN_AT
 	echo "lisbon-modem: modus $m"

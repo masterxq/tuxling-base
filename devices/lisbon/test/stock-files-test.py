@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""keymaster-files against partitions made here: super with metadata of two slots, boot images, vbmeta. The files are random
+"""stock-files with the lists of its two units against partitions made here: super with metadata of two slots, boot images, vbmeta. The files are random
 bytes under the real names, no file of the manufacturer is needed. No phone, no root; needs e2fsprogs."""
 import gzip
 import hashlib
@@ -13,8 +13,9 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TOOL = os.path.join(HERE, "../files/usr/lib/lisbon/keymaster-files")
-LIST = os.path.join(HERE, "../files/usr/lib/lisbon/keymaster.files")
+TOOL = os.path.join(HERE, "../files/usr/lib/lisbon/stock-files")
+KEYMASTER = os.path.join(HERE, "../fingerabdruck/files/usr/lib/lisbon/keymaster.files")
+SPEAKER = os.path.join(HERE, "../files/usr/lib/lisbon/speaker.files")
 MIB = 1 << 20
 failed = 0
 
@@ -47,14 +48,14 @@ def metadata(entries):
 class Phone:
     """Linux on slot b, Android on slot a."""
 
-    def __init__(self, work):
+    def __init__(self, work, files=KEYMASTER):
         self.work = work
         self.partitions, self.stock = f"{work}/partitions", f"{work}/stock"
         self.store, self.link, self.list = f"{work}/lib/files", f"{work}/run/files", f"{work}/list"
         for folder in ("partitions", "lib", "run"):
             os.makedirs(f"{work}/{folder}")
         self.files = {}  # path -> (content, source)
-        with open(LIST, encoding="ascii") as real, open(self.list, "w", encoding="ascii") as out:
+        with open(files, encoding="ascii") as real, open(self.list, "w", encoding="ascii") as out:
             for line in real:
                 if line.startswith("#"):
                     continue
@@ -108,14 +109,15 @@ class Phone:
         self.write(f"boot_{slot}", b"ANDROID!".ljust(4096, b"\0") + first + bytes(-len(first) % 4096) + second + os.urandom(65536))
 
     def android_is_gone(self):
-        for name in ("super", "boot_a", "vbmeta_a", "vbmeta_system_a"):
+        for name in {"super", "boot_a", "vbmeta_a", "vbmeta_system_a"} & set(os.listdir(self.partitions)):
             with open(f"{self.partitions}/{name}", "r+b") as out:
                 size = out.seek(0, 2)
                 out.seek(0)
                 out.write(os.urandom(size))
 
     def command(self):
-        return [sys.executable, "-I", TOOL, "--stock", self.stock, "--store", self.store, "--link", self.link, "--partitions",
+        link = ["--link", self.link] if self.link else []
+        return [sys.executable, "-I", TOOL, "--stock", self.stock, "--store", self.store, *link, "--partitions",
                 self.partitions, "--list", self.list, "--slot", "b"]
 
     def run(self, **options):
@@ -142,7 +144,7 @@ class Phone:
 
 
 def case(function):
-    work = tempfile.mkdtemp(prefix="keymaster-files-")
+    work = tempfile.mkdtemp(prefix="stock-files-")
     print(function.__doc__)
     try:
         phone = Phone(work)
@@ -257,13 +259,41 @@ def disk_is_full(phone):
     check("space again: complete", phone.run().returncode == 0 and phone.complete())
 
 
+def speaker(phone):
+    """Speaker: no link, the stock data has other firmware beside it"""
+    shutil.rmtree(phone.work)
+    phone = Phone(phone.work, SPEAKER)
+    phone.link = None
+    os.makedirs(phone.stock)
+    with open(f"{phone.stock}/other.bin", "wb") as out:
+        out.write(b"other")
+    before = phone.sums()
+    result = phone.run()
+    check("stock data of an earlier installer: both files taken from Android", result.returncode == 0 and phone.complete(phone.store), result.stderr)
+    check("the partitions are as before", phone.sums() == before)
+    phone.android_is_gone()
+    result = phone.run()
+    check("Android is deleted afterwards: still there, nothing said", (result.returncode, result.stderr) == (0, ""), result.stderr)
+    for path in phone.files:
+        os.rename(f"{phone.store}/{path}", f"{phone.stock}/{path}")
+    os.rmdir(phone.store)
+    result = phone.run()
+    check("the installer brings them: no copy", (result.returncode, result.stderr) == (0, "") and not os.path.exists(phone.store), result.stderr)
+    for path in phone.files:
+        os.unlink(f"{phone.stock}/{path}")
+    result = phone.run()
+    check("nowhere: one line for each and one for all, no copy", result.returncode == 1 and result.stderr.count("\n") == 3
+          and not os.path.exists(phone.store), result.stderr)
+    return True
+
+
 def limit():
     import resource
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
     resource.setrlimit(resource.RLIMIT_FSIZE, (300000, 300000))
 
 
-for test in (everything_is_there, one_file_is_wrong, android_is_gone, power_fails, disk_is_full):
+for test in (everything_is_there, one_file_is_wrong, android_is_gone, power_fails, disk_is_full, speaker):
     case(test)
 print("failed:", failed)
 sys.exit(failed != 0)
