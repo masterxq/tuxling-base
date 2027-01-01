@@ -140,6 +140,8 @@ static int have_mon_thr, have_rpc_thr;
 #define SIMS_NEW_FILE	"/run/lisbon-modem/karten-neu"
 /* written by the mtk-eccci plugin when the modem object of a SIM gets a SIM slot report */
 #define SIMS_CHECK_NAME	"karten-pruefen"
+/* written by lisbon-modem before the start: the installed plugin takes a channel for the SIM card of each SIM */
+#define CARD_FILE	"/run/lisbon-modem/card-channels"
 #define RUN_DIR		"/run/lisbon-modem"
 #define SIM_POLL_MS	2000	/* slot checks after a report, for SIM_WINDOW_MS after the last one */
 #define SIM_WINDOW_MS	40000
@@ -155,11 +157,13 @@ static const unsigned char mux_dlcis[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 26, 27
 					   43, 57, 56, 55, 54, 42, 45, 44 };
 /* ModemManager: command channel (primary) and URC channel (secondary) per SIM, and the two network
  * channels both SIMs share (interface reports +EIF on 44, interface commands on 45; they belong to the
- * data SIM's modem object); spare channel per SIM for "lisbon-mdinit at" and AT+EPOF. All other DLCIs
- * are read here and the lines logged. */
-enum { MUX_URC1 = 2, MUX_CMD1 = 3, MUX_AT1 = 4, MUX_POLL1 = 5, MUX_URC2 = 7, MUX_CMD2 = 8, MUX_AT2 = 9,
-       MUX_POLL2 = 10, MUX_NWURC = 44, MUX_NWCMD = 45 };
-static int mux_fd = -1, mux_base = -1, mux_broken;
+ * data SIM's modem object); spare channel per SIM for "lisbon-mdinit at" and AT+EPOF. The card channel
+ * of each SIM goes to ModemManager only if its plugin knows it (CARD_FILE): it asks the SIM card there for
+ * the registration at IMS, and a command that hangs blocks no other channel. All other DLCIs are read here
+ * and the lines logged. */
+enum { MUX_CARD1 = 1, MUX_URC1 = 2, MUX_CMD1 = 3, MUX_AT1 = 4, MUX_POLL1 = 5, MUX_CARD2 = 6, MUX_URC2 = 7,
+       MUX_CMD2 = 8, MUX_AT2 = 9, MUX_POLL2 = 10, MUX_NWURC = 44, MUX_NWCMD = 45 };
+static int mux_fd = -1, mux_base = -1, mux_broken, card_channels;
 /* SIM slots as bit mask (bit 0: SIM 1): taken over by lisbon-modem (sims_cur), last written to
  * SIMS_NEW_FILE (sims_proposed), last measured (sims_meas), a new result seen sims_cand_n times */
 static unsigned int sims_cur, sims_proposed, sims_meas, sims_cand, sims_cand_n;
@@ -434,10 +438,10 @@ static int at_cmd(const char *cmd, char *ans, size_t anssz, int timeout_ms, int 
  *      depend on the mux index, the names alone do not say which SIM a channel belongs to.
  *   4. All DLCIs of the stock table are opened in its order and kept; each URC channel reports
  *      "+EIND: 128" shortly after. The channels of ModemManager (command and URC channel of each
- *      SIM with a card, the network channels 44/45 of the data SIM) are not read here any more
- *      once the set-up is done, the spare channels (DLCI 4, 9) only by "lisbon-mdinit at", the
- *      slot check channels (DLCI 5, 10) only by sim_poll(); all others, including the command and
- *      URC channels of a SIM without card, are read and their lines logged.
+ *      SIM with a card, the network channels 44/45 of the data SIM, and the card channels, DLCI 1
+ *      and 6, with a plugin that knows them) are not read here any more once the set-up is done, the
+ *      spare channels (DLCI 4, 9) only by "lisbon-mdinit at", the slot check channels (DLCI 5, 10)
+ *      only by sim_poll(); all others are read and their lines logged.
  * Closing the multiplexer (27.010 close-down or DISC on DLCI 0) leaves the AT channel dead until
  * the modem restarts (measured), so the mux ends only with the modem. Failures after AT+CMUX
  * mark /run/lisbon-modem/mux-fehler (kept over restarts of the service) and end the service with
@@ -562,6 +566,7 @@ static int mux_udev_files(void)
 		{ MUX_CMD1, 1, "AT_PRIMARY" }, { MUX_URC1, 1, "AT_SECONDARY" },
 		{ MUX_CMD2, 2, "AT_PRIMARY" }, { MUX_URC2, 2, "AT_SECONDARY" },
 	};
+	static const int card[] = { MUX_CARD1, MUX_CARD2 };
 	char name[32];
 	unsigned int i;
 
@@ -569,6 +574,13 @@ static int mux_udev_files(void)
 		snprintf(name, sizeof(name), "gsmtty%d", mux_base + ch[i].dlci);
 		if (mux_file(name, "ID_MM_MTK_ECCCI_SIM=%d\nID_MM_PHYSDEV_UID=mtk-eccci-sim%d\n"
 			     "ID_MM_PORT_TYPE_%s=1\n", ch[i].sim, ch[i].sim, ch[i].type))
+			return -1;
+	}
+	/* neither primary nor secondary port: only the code for the card uses it */
+	for (i = 0; card_channels && i < 2; i++) {
+		snprintf(name, sizeof(name), "gsmtty%d", mux_base + card[i]);
+		if (mux_file(name, "ID_MM_MTK_ECCCI_SIM=%d\nID_MM_PHYSDEV_UID=mtk-eccci-sim%d\n"
+			     "ID_MM_MTK_ECCCI_CARD=1\n", i + 1, i + 1))
 			return -1;
 	}
 	snprintf(name, sizeof(name), "gsmtty%d", mux_base + MUX_NWURC);
@@ -595,6 +607,21 @@ static int mux_sim_present(int fd, int timeout_ms)
 		usleep(500000);
 	} while (now_ms() < end);
 	return 0;
+}
+
+/* DLCIs the main loop reads: all but those of ModemManager (both SIMs, also of an empty slot) and
+ * those read only for the answer to an own command */
+static int mux_reads(int d)
+{
+	switch (d) {
+	case MUX_AT1: case MUX_AT2: case MUX_POLL1: case MUX_POLL2:
+	case MUX_CMD1: case MUX_URC1: case MUX_CMD2: case MUX_URC2: case MUX_NWURC: case MUX_NWCMD:
+		return 0;
+	case MUX_CARD1: case MUX_CARD2:
+		return !card_channels;
+	default:
+		return 1;
+	}
 }
 
 /* lines that arrived on a DLCI this process reads: logged (masked), at most 40 per DLCI */
@@ -742,6 +769,7 @@ static int mux_setup(void)
 	}
 	mux_base = (int)first - 1;
 	mux_fd = fd;
+	card_channels = !access(CARD_FILE, F_OK);
 	if (mux_udev_files())
 		return -1;
 	c.initiator = 1;
@@ -754,7 +782,8 @@ static int mux_setup(void)
 		logm("mux: GSMIOC_SETCONF: %s", strerror(errno));
 		return -1;
 	}
-	logm("mux: n_gsm on %s, first device gsmtty%d", MUX_TTY, mux_base + 1);
+	logm("mux: n_gsm on %s, first device gsmtty%d%s", MUX_TTY, mux_base + 1,
+	     card_channels ? ", with card channels" : "");
 
 	/* 4. DLCIs */
 	for (i = 0; i < (int)sizeof(mux_dlcis); i++) {
@@ -1405,11 +1434,7 @@ static int cmd_run(int no_ccb)
 			p[np].events = 0;
 			map[np++] = 0;
 			for (i = 1; i < MUX_NDLCI; i++) {
-				if (dlci_fd[i] < 0 || i == MUX_AT1 || i == MUX_AT2 || i == MUX_POLL1 ||
-				    i == MUX_POLL2 || i == MUX_NWURC || i == MUX_NWCMD)
-					continue;
-				/* ModemManager has the channels of both SIMs, also of an empty slot */
-				if (i == MUX_CMD1 || i == MUX_URC1 || i == MUX_CMD2 || i == MUX_URC2)
+				if (dlci_fd[i] < 0 || !mux_reads(i))
 					continue;
 				p[np].fd = dlci_fd[i];
 				p[np].events = POLLIN;
