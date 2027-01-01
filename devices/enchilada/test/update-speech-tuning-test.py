@@ -26,13 +26,32 @@ loader.exec_module(ust)
 # Has two entries per pair, first the one for the wrong rate. Takes the pairs it knows from its input file.
 SCRIPT = r'''
 import struct, sys
+BUILT_IN = {4: 0x10F89, 122: 0x10F89, 123: 0x10F89}
+def chain(device):
+    return BUILT_IN.get(device, 0x10000000 + (device in (7, 10, 14, 22, 39)))
 def load(path):
-    with open(path) as f:
-        return f.read()
+    with open(path, "rb") as f:
+        text = f.read()
+    if "/odm/" not in path:		# the general files are for the built-in chains
+        return text + b"|"
+    pool = struct.pack("<I", 48) + struct.pack("<12I", 2, 0, 0x10000000, 8, 2, 0x10E01, 0x10000005, 0, 0x10000001, 8, 1, 0x10E02)
+    for device in devices(text):
+        pool += struct.pack("<2I", 4, chain(device))
+    return text + b"|" + pool
+def devices(text):
+    return sorted({int(x) for pair in text.split() for x in pair.split(b":")[:2]})
+def datapool(d):
+    at = d.index(b"|") + 1
+    return at, len(d) - at
 def lut(d, name):
+    d = d[:d.index(b"|")]
+    if name == "GPROPLUT":
+        return 0, 0, 2, 8, [(5, 0), (0x131A7, 0)]
+    if name == "DPROPLUT":
+        return 0, 0, 1, 12, [(x, 0x113AF, 52 + 8 * i) for i, x in enumerate(devices(d))]
     rows = []
     for pair in d.split():
-        tx, rx, rate = map(int, pair.split(":"))
+        tx, rx, rate = map(int, pair.split(b":"))
         rows += [(tx, rx, 11025), (tx, rx, rate)]
     return 0, 0, len(rows), 12, rows
 def sets(d, name):
@@ -43,8 +62,15 @@ def cmd_export(d, args):
     if not rows:
         sys.exit("no such pair")
     sets(d, "y")
+    if "--dyn" in args:
+        with open(args[3], "wb") as f:
+            f.write(b"Q6VCAL01" + struct.pack("<7I", 1, tx, rx, 0, 0, 1, 4) + struct.pack("<4I", 0x10E02, 3, 4, variant))
+        print("key: " + " ".join("0x%08x" % x for x in (1, 0, 8000 + variant // 4 * 8000, 3 - variant % 4, 9)))
+        return
     band = 8000 if variant in (61, 38) else 16000
-    module = (0x10EE1 if tx in (6, 13) else 0x10F1F) if variant > 50 else 0x10EFA
+    module = {6: 0x10EE1, 13: 0x10EE1}.get(tx, 0x10F1F if chain(tx) == 0x10F89 or d.endswith(b"|") else 0x10000005)
+    if variant < 50:
+        module = 0x10EFA
     with open(args[3], "wb") as f:
         f.write(b"Q6VCAL01" + struct.pack("<7I", 1, tx, rx, rows[0][2], rows[0][2], 2, 5))
         f.write(struct.pack("<4I", module, 1, 4, 1) + struct.pack("<3I", module, 2, 1) + b"\x07\0\0\0")
@@ -112,7 +138,8 @@ class WithScript(Case):
     def setUp(self):
         super().setUp()
         self.write("script.py", SCRIPT)
-        for folder, file, tx, rx in {s for _, parts in ust.jobs() for _, tx, rx, *_, (f, n) in parts
+        own = {(ust.OWN, file, tx, rx) for _, _, file, tx, rx, *_ in ust.custom_jobs()} | {(ust.OWN, "Global", 1, 1)}
+        for folder, file, tx, rx in own | {s for _, parts in ust.jobs() for _, tx, rx, *_, (f, n) in parts
                                      for s in [(f, n, tx, rx)]}:
             path = "android/%s/MTP_%s_cal.acdb" % (folder, file)
             os.makedirs(os.path.dirname(self.at(path)), exist_ok=True)
@@ -125,22 +152,22 @@ class WithScript(Case):
                               input=ust.job_lines(self.at("android"), self.at("android")), text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
 
-    def take(self):
-        return self.quietly(ust.take, self.at("results"), self.at("output"))
+    def take(self, custom=True):
+        return self.quietly(ust.take, self.at("results"), custom, self.at("output"))
 
     def test_all_files(self):
         p = self.export()
         self.assertEqual((p.returncode, p.stdout), (0, ""))
         failed, text = self.take()
-        self.assertEqual((failed, text.count("written")), ([], 16))
+        self.assertEqual((failed, text.count("written")), ([], 33))
         path = self.at("output/speaker-2mic-wb.bin")
         before = os.stat(path)
         self.assertEqual(stat.S_IMODE(before.st_mode), 0o644)
         with open(path, "rb") as f:
             data = f.read()
         self.assertEqual([struct.unpack_from("<2I", data, x) for x in (12, len(data) // 2 + 12)], [(13, 14), (11, 14)])
-        self.assertEqual(self.take()[1].count("is up to date"), 16)
-        self.assertEqual((os.stat(path).st_ino, len(os.listdir(self.at("output")))), (before.st_ino, 16))
+        self.assertEqual(self.take()[1].count("is up to date"), 33)
+        self.assertEqual((os.stat(path).st_ino, len(os.listdir(self.at("output")))), (before.st_ino, 33))
 
     def test_missing_pair_and_rate(self):
         self.write("android/%s/MTP_Headset_cal.acdb" % ust.GENERAL, "8:10:44100")
@@ -157,8 +184,44 @@ class WithScript(Case):
             with open(self.at("android", ust.OWN, file)) as old, open(path, "a") as new:
                 new.write(old.read())
             os.unlink(self.at("android", ust.OWN, file))
+        self.assertFalse(ust.has_custom(self.at("android")))
         self.assertEqual(self.export().returncode, 0)
-        self.assertEqual(self.take()[0], [])
+        failed, text = self.take(False)
+        self.assertEqual((failed, text.count("written")), ([], 16))
+
+    def test_custom_processing(self):
+        self.export()
+        self.take()
+        for name, head, parts in (("speaker-2mic-wb", (0x10000000, 0x10000001, 0x10000005), [(43, 14)] * 3),
+                                  ("earpiece-1mic-nb", (0x10F89, 0x10000001, 0x10F1F), [(4, 7)] * 3)):
+            with open(self.at("output/custom-%s.bin" % name), "rb") as f:
+                data = f.read()
+            self.assertEqual((data[:8], struct.unpack_from("<3I", data, 8)), (b"Q6VTOP01", head))
+            blocks = [x for x in range(len(data)) if data.startswith(b"Q6VCAL01", x)]
+            self.assertEqual([struct.unpack_from("<2I", data, x + 12) for x in blocks], parts)
+            # the values of the loudest step, for the rate of the speech
+            self.assertEqual(data[-4:], struct.pack("<I", 7 if name.endswith("wb") else 3))
+
+    def test_custom_processing_refused(self):
+        self.export()
+        for part, content in (("names", struct.pack("<2I", 0x10000009, 0x10000001)), ("names", b"\0" * 4),
+                              ("tx", block(43, 14, 48000, 0x10F1F)), ("level", block(43, 14, 48000))):
+            with self.subTest(part):
+                with open(self.at("results/custom-speaker-2mic-nb." + part), "rb") as f:
+                    old = f.read()
+                self.write("results/custom-speaker-2mic-nb." + part, content)
+                self.assertEqual(self.take()[0], ["custom-speaker-2mic-nb.bin"])
+                self.write("results/custom-speaker-2mic-nb." + part, old)
+        self.write("results/topologies.bin", b"\1\0\0\0")
+        self.assertEqual([x for x in self.take()[0] if "speaker-2mic" in x or x == ust.TOPOLOGIES],
+                         [ust.TOPOLOGIES, "custom-speaker-2mic-nb.bin", "custom-speaker-2mic-wb.bin"])
+
+    def test_list_of_chains(self):
+        good = struct.pack("<11I", 2, 0, 5, 8, 2, 7, 8, 0, 6, 4, 0)
+        self.assertEqual(ust.chains(good), {5: [7, 8], 6: []})
+        for bad in (b"", good[:-4], good + b"\0" * 4, good[:-1], b"\3" + good[1:], good[:16] + b"\xff" * 4 + good[20:]):
+            with self.subTest(bad), self.assertRaises(ust.Failed):
+                ust.chains(bad)
 
     def test_old_file_stays(self):
         self.export()
@@ -183,12 +246,12 @@ class WithScript(Case):
     def test_wrong_variant(self):
         self.write("script.py", SCRIPT.replace("(61, 38)", "(64, 41)"))
         self.assertIn("variant 61 is not for 8000 Hz", self.export().stdout)
-        self.assertEqual(len(self.take()[0]), 16)
+        self.assertEqual(len(self.take()[0]), 32)
 
     def test_script_that_fails(self):
         self.write("script.py", "raise SystemExit('no')")
         self.assertNotEqual(self.export().returncode, 0)
-        self.assertEqual(len(self.take()[0]), 16)
+        self.assertEqual(len(self.take()[0]), 33)
         self.assertFalse(os.path.exists(self.at("output")))
 
 
@@ -231,7 +294,7 @@ class Calls(Case):
             self.assertEqual(self.main(lambda url: b"script", lambda _: [])[0], 0)
             code, text = self.main(lambda url: b"script", lambda _: ["a", "b"])
         self.assertEqual(code, 1)
-        self.assertIn("2 of 16", text)
+        self.assertIn("2 of 33", text)
 
 
 if __name__ == "__main__":

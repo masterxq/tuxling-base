@@ -4,9 +4,15 @@
 
   speech-tuning-export <script> <results>    jobs on standard input, one per line:
                                              <name> <TX device> <RX device> <rate> <variant> <band> <file>
+                                             <name> level <TX device> <RX device> <band> <file>
+                                             <name> topologies <file>
+                                             <name> names <TX device> <RX device> <file of RX> <file of TX>
 
 The script writes the first entry it finds for a pair of devices, and Android the one for the rate of its audio ports.
 So its export gets the entries one at a time here, until the header of the result names the rate that was asked for.
+
+"level" are the values that belong to a step of the volume, here of the loudest one. "topologies" is the list of the
+chains of modules that are not built into the DSP, as the DSP takes it, "names" are the chains of two devices.
 """
 
 import contextlib
@@ -19,6 +25,10 @@ import struct
 import sys
 
 HEADER = struct.Struct("<8s5I")		# mark, version, TX device, RX device, TX rate, RX rate
+
+
+# Properties in the files of Android: the chain of modules of a device, the list of all chains
+DEVICE_TOPOLOGY, TOPOLOGIES = 0x000113AF, 0x000131A7
 
 
 class NoMore(Exception):
@@ -61,6 +71,40 @@ def export(script, table, data, pair, rate, variant, band, path):
         raise ValueError("variant %d is not for %d Hz" % (variant, band))
 
 
+def write(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def item(script, data, at):
+    """An item of the data pool: its size, then the content"""
+    start, length = script.datapool(data)
+    size, = struct.unpack_from("<I", data, start + at)
+    if at + 4 + size > length:
+        raise ValueError("an item is larger than the file")
+    return data[start + at + 4:start + at + 4 + size]
+
+
+def topologies(script, data, path):
+    write(path, next(item(script, data, at) for name, at in script.lut(data, "GPROPLUT")[-1] if name == TOPOLOGIES))
+
+
+def names(script, devices, path):
+    write(path, b"".join(next(item(script, data, at)[:4] for device, name, at in script.lut(data, "DPROPLUT")[-1]
+                              if name == DEVICE_TOPOLOGY and device == wanted) for wanted, data in devices))
+
+
+def level(script, data, pair, band, path):
+    """The script tells the key of a variant: what it is for, two words with the rate of the speech, the step"""
+    for variant in range(2048):
+        report = io.StringIO()
+        with contextlib.redirect_stdout(report):
+            script.cmd_export(data, [str(pair[0]), str(pair[1]), str(variant), path, "--dyn"])
+        key = [int(x, 16) for x in report.getvalue().split(":")[-1].split()]
+        if key[1:4] == [0, band, 0]:
+            return
+
+
 def main(script_path, results):
     script = load(script_path)
     script.sets = functools.cache(script.sets)
@@ -68,10 +112,20 @@ def main(script_path, results):
     read = functools.cache(script.load)
     failed = 0
     for line in sys.stdin:
-        name, tx, rx, rate, variant, band, source = line.split()
+        name, *what, source = line.split()
         path = os.path.join(results, name)
+        script.lut = table
         try:
-            export(script, table, read(source), (int(tx), int(rx)), int(rate), int(variant), int(band), path + ".part")
+            if what[0] == "topologies":
+                topologies(script, read(source), path + ".part")
+            elif what[0] == "names":
+                names(script, [(int(what[1]), read(source)), (int(what[2]), read(what[3]))], path + ".part")
+            elif what[0] == "level":
+                tx, rx, band = (int(x) for x in what[1:])
+                level(script, read(source), (tx, rx), band, path + ".part")
+            else:
+                tx, rx, rate, variant, band = (int(x) for x in what)
+                export(script, table, read(source), (tx, rx), rate, variant, band, path + ".part")
             os.rename(path + ".part", path)
         except (Exception, SystemExit) as e:
             failed += 1
