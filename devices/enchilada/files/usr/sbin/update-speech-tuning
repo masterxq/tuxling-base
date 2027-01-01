@@ -63,6 +63,28 @@ PORT_RATE = {22: 8000, 39: 16000}
 # The module that suppresses the echo, by the number of microphones: the kernel selects the processing with it
 SUPPRESSION = {"1mic": 0x10F1F, "2mic": 0x10EE1}
 
+# The same with the processing the phone was made for. Its chains of modules are not built into the DSP: the list of them
+# is a file of its own, and each tuning starts with a mark and the chains for uplink and downlink. (file, TX device, RX
+# device), all from the own folder. Not for the speaker with one microphone: Android always uses two there, and nothing
+# in its values for one suppresses the echo.
+CUSTOM = {
+    "earpiece-1mic": ("Handset", 4, 7),
+    "earpiece-2mic": ("Handset", 41, 7),
+    "speaker-2mic": ("Speaker", 43, 14),
+    "headphones-1mic": ("Handset", 4, 10),
+    "headphones-2mic": ("Handset", 41, 10),
+    "headset-1mic": ("Headset", 8, 10),
+    "bluetooth-1mic": ("Bluetooth", 122, 22),
+}
+CUSTOM_WIDE = {"bluetooth-1mic": ("Bluetooth", 123, 39)}
+# The headphones are described in another file than the microphones of the phone
+DESCRIBED = {10: "Headset"}
+TOPOLOGIES = "topologies.bin"
+CUSTOM_HEAD = struct.Struct("<8s2I")
+# Chains that are built into the DSP, with their module; modules from this number on are not from the maker of the DSP
+BUILT_IN = {0x10F89: 0x10F1F, 0x10F72: 0x10EE1}
+NOT_BUILT_IN = range(0x10000000, 0x20000000)
+
 # Layout of a result: mark, version, TX device, RX device, their rates, number of parameters, bytes in them; then for
 # each parameter module, parameter, size and the data, filled up to 4 bytes
 HEAD = struct.Struct("<8s7I")
@@ -79,6 +101,17 @@ def jobs():
             made.append(("%s-%s.bin" % (name, band), tuple(
                 ("%s-%s.%s" % (name, band, way), tx, rx, PORT_RATE.get(rx, 48000), variant, rate, (folder, file))
                 for way, variant, (folder, file, tx, rx) in zip(("tx", "rx"), variants, parts))))
+    return made
+
+
+def custom_jobs():
+    """[(name of the file, part of the names in the results, file of Android, TX, RX, rate of the port, band, variants)]"""
+    made = []
+    for name, devices in CUSTOM.items():
+        for band, (rate, *variants) in BANDS.items():
+            file, tx, rx = CUSTOM_WIDE.get(name, devices) if band == "wb" else devices
+            made.append(("custom-%s-%s.bin" % (name, band), "custom-%s-%s" % (name, band), file, tx, rx,
+                         PORT_RATE.get(rx, 48000), rate, variants))
     return made
 
 
@@ -130,13 +163,70 @@ def join(results, parts):
     return b"".join(blocks)
 
 
-def take(results, output=OUTPUT):
+def chains(data):
+    """{chain: its modules} in the list for the DSP: number of entries, for each 0, chain, place, number, modules"""
+    words = [x for x, in struct.iter_unpack("<I", data[:len(data) // 4 * 4])]
+    if not words or len(data) % 4 or len(data) > LARGEST:
+        raise Failed("not a list of topologies")
+    found, at = {}, 1
+    for _ in range(min(words[0], len(words))):
+        if at + 4 > len(words) or words[at] or at + 4 + words[at + 3] > len(words):
+            raise Failed("the list of topologies is damaged")
+        found[words[at + 1]] = words[at + 4:at + 4 + words[at + 3]]
+        at += 4 + words[at + 3]
+    if at != len(words) or len(found) != words[0]:
+        raise Failed("the list of topologies is damaged")
+    return found
+
+
+def custom_join(results, known, part, tx, rx, rate):
+    """The content of one file: what it is for, uplink, downlink, the values of the loudest step of the volume"""
+    def read(kind):
+        return tuning.read_result(os.path.join(results, "%s.%s" % (part, kind)))
+
+    names = read("names")
+    if len(names) != 8:
+        raise Failed("the topologies of the devices are not known")
+    uplink, downlink = struct.unpack("<2I", names)
+    for name in uplink, downlink:
+        if name not in known and name not in BUILT_IN:
+            raise Failed("topology %#x is not in the list" % name)
+    module = BUILT_IN.get(uplink)
+    if module is None:
+        module, *more = [x for x in known[uplink] if x in NOT_BUILT_IN] or [0]
+        if more:
+            raise Failed("topology %#x has several modules that can be the one for the echo" % uplink)
+    blocks = [read(x) for x in ("tx", "rx", "level")]
+    modules = check(blocks[0], tx, rx, rate)
+    check(blocks[1], tx, rx, rate)
+    check(blocks[2], tx, rx, 0)
+    if module and module not in modules:
+        raise Failed("the tuning is for another kind of processing")
+    return CUSTOM_HEAD.pack(b"Q6VTOP01", uplink, downlink) + b"".join(blocks)
+
+
+def has_custom(android):
+    """An Android without its own folder has no chains of modules of its own either"""
+    return os.path.isfile(os.path.join(android, OWN, "MTP_Global_cal.acdb"))
+
+
+def take(results, custom=True, output=OUTPUT):
     """Puts the results in their place, returns the names without a current file"""
-    failed = []
-    for name, parts in jobs():
+    failed, known = [], {}
+
+    def topologies():
+        data = tuning.read_result(os.path.join(results, TOPOLOGIES))
+        known.update(chains(data))
+        return data
+
+    makers = [(name, lambda parts=parts: join(results, parts)) for name, parts in jobs()]
+    makers += custom * [(TOPOLOGIES, topologies)]
+    makers += custom * [(name, lambda part=part, tx=tx, rx=rx, rate=rate: custom_join(results, known, part, tx, rx, rate))
+               for name, part, _, tx, rx, rate, *_ in custom_jobs()]
+    for name, make in makers:
         path = os.path.join(output, name)
         try:
-            data = join(results, parts)
+            data = make()
             current = tuning.is_there(path, data)
             if not current:
                 tuning.replace(path, data)
@@ -156,6 +246,20 @@ def job_lines(android, inside):
             found = source(android, folder, file)
             if found:
                 lines.append("%s %d %d %d %d %d %s\n" % (name, tx, rx, rate, variant, band, os.path.join(inside, found)))
+
+    def own(file):
+        name = os.path.join(OWN, "MTP_%s_cal.acdb" % file)
+        return os.path.join(inside, name) if os.path.isfile(os.path.join(android, name)) else None
+
+    if not has_custom(android):
+        return "".join(lines)
+    lines.append("%s topologies %s\n" % (TOPOLOGIES, own("Global")))
+    for _, part, file, tx, rx, rate, band, variants in custom_jobs():
+        if own(file):
+            lines += ["%s.%s %d %d %d %d %d %s\n" % (part, way, tx, rx, rate, variant, band, own(file))
+                      for way, variant in zip(("tx", "rx"), variants)]
+            lines.append("%s.level level %d %d %d %s\n" % (part, tx, rx, band, own(file)))
+            lines.append("%s.names names %d %d %s %s\n" % (part, tx, rx, own(DESCRIBED.get(rx, file)), own(file)))
     return "".join(lines)
 
 
@@ -201,10 +305,11 @@ def update(script):
         try:
             if not any(os.path.isdir(os.path.join(mounted, x)) for x in (OWN, GENERAL)):
                 raise Failed("no audio tuning on the Android partition")
+            custom = has_custom(mounted)
             code, report = run(place, mounted, results)
         finally:
             subprocess.run(["umount", "-n", mounted], check=True, stdin=subprocess.DEVNULL)
-        failed = take(results)
+        failed = take(results, custom)
         if (failed or code) and report:
             print("report of the script:\n  " + report.replace("\n", "\n  "), file=sys.stderr)
         return failed
@@ -238,7 +343,8 @@ def main(args):
         print("Speech tuning not updated: %s. %s" % (e, AGAIN), file=sys.stderr)
         return 1
     if failed:
-        print("Speech tuning: %d of %d files are not current." % (len(failed), len(jobs())), file=sys.stderr)
+        print("Speech tuning: %d of %d files are not current." % (len(failed), len(jobs()) + len(custom_jobs()) + 1),
+              file=sys.stderr)
         return 1
     print("Speech tuning is up to date.")
     return 0
