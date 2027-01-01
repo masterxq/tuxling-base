@@ -7,7 +7,8 @@
 # has a command channel (AT primary) and a URC channel (AT secondary) on the multiplexer; their
 # gsmtty numbers depend on the mux index, so lisbon-mdinit writes the properties of each of them to
 # /run/lisbon-modem/mux/gsmtty<n> before the mux creates the devices (ID_MM_PHYSDEV_UID
-# mtk-eccci-sim1/-sim2, ID_MM_MTK_ECCCI_SIM, port type). The net ports and the two network channels
+# mtk-eccci-sim1/-sim2, ID_MM_MTK_ECCCI_SIM, port type), with a plugin that knows it also those of a
+# channel for the SIM card (ID_MM_MTK_ECCCI_CARD=1, no port type). The net ports and the two network channels
 # both SIMs share (ID_MM_MTK_ECCCI_NETAGENT=urc|cmd: interface reports and commands) belong to the
 # data SIM: lisbon-modem writes its ID_MM_PHYSDEV_UID to /run/lisbon-modem/netz and triggers a
 # change event for them (at the start of lisbon-modem.service, and with ModemManager stopped when

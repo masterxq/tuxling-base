@@ -1,0 +1,10 @@
+// "Start Android": only these two units, only for the user mobian in an active local session.
+polkit.addRule(function (action, subject) {
+	if (action.id == "org.freedesktop.systemd1.manage-units" &&
+	    (action.lookup("unit") == "tuxling-start-android.service" ||
+	     action.lookup("unit") == "tuxling-start-android-check.service") &&
+	    action.lookup("verb") == "start" &&
+	    subject.user == "mobian" && subject.local && subject.active) {
+		return polkit.Result.YES;
+	}
+});

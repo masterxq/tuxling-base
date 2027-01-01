@@ -1,0 +1,39 @@
+# Files of the manufacturer for the speaker protection: from the stock data, or once from the Android of the phone
+# (stock-files). The kernel finds them in /run/lisbon-stock/firmware or through the links in /usr/lib/firmware/updates,
+# which lead to the copy. It loads them when the speaker starts, so they may come late. Without them the speaker plays as
+# before, only without the protection and not as loud. This unit looks for them with every update of this package and every
+# start, and ends at once if they are there.
+[Unit]
+Description=Files of the manufacturer for the speaker protection
+RequiresMountsFor=/var/lib/lisbon-speaker
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/lib/lisbon/stock-files --list /usr/lib/lisbon/speaker.files \
+	--stock /run/lisbon-stock/firmware --store /var/lib/lisbon-speaker/files \
+	--need "the speaker stays quieter, without its protection"
+TimeoutStartSec=60
+StateDirectory=lisbon-speaker
+Nice=10
+# partitions are read, never written, and what is in them is not trusted
+DevicePolicy=closed
+DeviceAllow=block-* r
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE
+MemoryMax=100M
+UMask=0022
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

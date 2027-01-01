@@ -1,0 +1,440 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Chooses the kernel of the running slot: the boot images lie per kernel in /boot/tuxling/boot-<kernel-release>.img
+# (from the packages linux-image-<kernel-release>, built on the phone or with --add), the symlinks point to
+#   current  the image that is in boot_<s> (starts next time),
+#   good     the fallback: the published kernel started successfully last (complete start plus 5 min of running
+#            time, --boot-ok). Published is a kernel with the file tuxling-release in its module folder. All others are
+#            test kernels: they never become the fallback, except the one running at the first use.
+# The kernel installed last is chosen, whatever its name. A newly chosen image is on probation
+# (/var/lib/tuxling/kernel/pending) and its starts are counted until --boot-ok. If it fails three times, the initramfs writes good back to boot_<s> and notes the kernel in
+# /var/lib/tuxling/kernel/failed (with a checksum); the package installation does not choose such an image
+# again (only a new version), by hand it works. A kernel that hangs before the root file system is mounted is not
+# noticed this way.
+# Where the boot image is built on the phone, a new image of the fallback kernel (other initramfs) is on probation as
+# well; the proven one stays as boot-<kernel-release>.prev.img until then.
+#
+# The parts that differ per phone are in /usr/lib/tuxling/kernel-device (package tuxling-<device>, optional):
+#   KERNEL_PACKAGES         pattern of the kernel packages for --prune
+#   device_slot             running slot (a or b) if the kernel command line does not name it
+#   device_image <krel> <file>   builds the boot image on the phone (for kernel packages without one)
+#   counter_new, counter_back    see below; the Moto G60s counts with the bootloader (misc)
+#
+#   tuxling-kernel-select                       list the kernels (running, next boot, fallback, published, on trial, FAILED, test
+#                                               kernel, saved from boot_<s>); on a terminal then a choice by number
+#   tuxling-kernel-select --list                only list
+#   tuxling-kernel-select <kernel-release>      write this image to boot_<s> (starts next time)
+#   tuxling-kernel-select --add <image> <module> [--reboot]
+#                                               add a test kernel and choose it: <image> boot image, <module>
+#                                               module folder as out/<release>/modules/<kernel-release>
+#   tuxling-kernel-select --remove <kernel-release>
+#                                               remove a test kernel added with --add (not current/good/running)
+# Internal (package scripts, services, initramfs):
+#   --installed <krel>   package installed: choose this image unless it is noted as failed
+#   --check-remove <krel>  package is being removed: stop if it runs, is current or good
+#   --boot-ok            start succeeded: probation over, a published kernel becomes good
+#   --not-started        exit code 0 if the chosen image has not been started yet (chosen after this start)
+#   --shutdown           clean shutdown before --boot-ok: give the try of this start back
+#   --notify             fallback message on the console, in /run/motd.d and as a notification
+#   --start              from the initramfs in the mounted root file system: count this start of a kernel on
+#                        probation; after three failed starts write good back. Exit code 10: restart now
+#   --rebuild <krel>     the initramfs of this kernel changed: build its boot image again, choose it if it is current
+#   --prune              after --boot-ok: remove kernel packages beyond the three newest (dpkg --purge); the
+#                        running, the chosen and the good kernel always stay and count
+# Environment (tests on the PC): TUXLING_KERNEL_ROOT (prefix for /boot, /var, /usr/lib/modules, /run),
+#   TUXLING_KERNEL_SLOT, TUXLING_KERNEL_BOOTPART (file instead of boot_<s>), TUXLING_KERNEL_MISC (file instead of misc),
+#   TUXLING_KERNEL_RELEASE (instead of uname -r), TUXLING_KERNEL_BOOT_ID, TUXLING_KERNEL_DEVICE (instead of
+#   kernel-device), TUXLING_BOOTCTL.
+set -u
+R=${TUXLING_KERNEL_ROOT:-}
+B=$R/boot/tuxling
+ST=$R/var/lib/tuxling/kernel
+MOD=$R/usr/lib/modules
+VERSUCHE=7           # tries of a new kernel where the bootloader counts them
+KFEHL=3              # failed starts before the initramfs falls back
+RUECKGABE_MAX=5      # that many clean restarts on probation give their try back
+BEHALTEN=3           # that many kernel packages stay installed at most
+
+say() { echo "$*"; }
+die() { echo "tuxling-kernel-select: $*" >&2; exit 1; }
+
+krel() { echo "${TUXLING_KERNEL_RELEASE:-$(uname -r)}"; }
+bootid() { echo "${TUXLING_KERNEL_BOOT_ID:-$(cat /proc/sys/kernel/random/boot_id)}"; }
+# the image was chosen after this start: it has not run yet, whatever its kernel release says
+ungestartet() { [ -f "$ST/chosen" ] && [ "$(cat "$ST/chosen")" = "$(bootid)" ]; }
+img() { echo "$B/boot-$1.img"; }
+ziel() { t=$(readlink "$B/$1" 2>/dev/null) || return 1; t=${t#boot-}; t=${t%.img}; echo "${t%.prev}"; }
+published() { [ -f "$MOD/$1/tuxling-release" ]; }
+images() { ls "$B"/boot-*.img 2>/dev/null | grep -v '\.prev\.img$' | sort -V; }
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+
+slot() {
+	if [ -n "${TUXLING_KERNEL_SLOT:-}" ]; then echo "$TUXLING_KERNEL_SLOT"; return 0; fi
+	case " $(cat /proc/cmdline 2>/dev/null) " in
+	*" androidboot.slot_suffix=_a "*) echo a ;;
+	*" androidboot.slot_suffix=_b "*) echo b ;;
+	*) device_slot ;;
+	esac
+}
+bootpart() {
+	if [ -n "${TUXLING_KERNEL_BOOTPART:-}" ]; then echo "$TUXLING_KERNEL_BOOTPART"; return 0; fi
+	s=$(slot) || return 1
+	[ -e "/dev/disk/by-partlabel/boot_$s" ] || return 1
+	readlink -f "/dev/disk/by-partlabel/boot_$s"
+}
+
+# ---- defaults, overridden by kernel-device ----
+KERNEL_PACKAGES=
+device_slot() { return 1; }
+# The starts of a kernel on probation, counted by --start in the file starts.
+counter_new() { rm -f "$ST/starts"; }                          # probation begins or a proven kernel is chosen
+counter_back() {                                               # give the try of this start back; prints a note
+	n=$(starts)
+	[ "$n" -gt 0 ] || return 1
+	echo $((n - 1)) > "$ST/starts"
+	echo "$((n - 1)) of $KFEHL failed starts counted"
+}
+starts() { n=$(cat "$ST/starts" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0 ;; esac; echo "$n"; }
+DEVICE=${TUXLING_KERNEL_DEVICE:-/usr/lib/tuxling/kernel-device}
+[ ! -f "$DEVICE" ] || . "$DEVICE"
+builds_image() { command -v device_image >/dev/null 2>&1; }
+
+# write only on the phone itself (not in the image build or in a chroot)
+am_geraet() {
+	[ -n "${TUXLING_KERNEL_BOOTPART:-}" ] && return 0
+	command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt -q --chroot && return 1
+	bootpart >/dev/null
+}
+
+sperre() {
+	mkdir -p "$R/run/lock"
+	exec 8>>"$R/run/lock/tuxling-kernel.lock"
+	flock -w 60 8 || die "another tuxling-kernel-select holds the lock"
+}
+
+# length of a boot image (Android header v0..v2) from its head; empty if it is no boot image
+u32() { od -An -tu4 -j "$2" -N 4 "$1" | tr -d ' '; }
+bildlaenge() {
+	[ "$(head -c 8 "$1")" = "ANDROID!" ] || return 1
+	pg=$(u32 "$1" 36); hv=$(u32 "$1" 40)
+	[ "$pg" -gt 0 ] 2>/dev/null || return 1
+	n=1
+	for o in 8 16 24; do n=$((n + ($(u32 "$1" $o) + pg - 1) / pg)); done
+	[ "$hv" -lt 1 ] || n=$((n + ($(u32 "$1" 1632) + pg - 1) / pg))
+	[ "$hv" -lt 2 ] || n=$((n + ($(u32 "$1" 1648) + pg - 1) / pg))
+	echo $((n * pg))
+}
+
+# Write the image to boot_<s>, read it back and compare. The write protection (initramfs: drive and every
+# partition --setro) is lifted only for the write.
+schreiben() {
+	P=$(bootpart) || die "boot partition of the running slot not found"
+	sz=$(stat -c %s "$1"); s=$(sha "$1")
+	bildlaenge "$1" >/dev/null || die "$1 is not an Android boot image"
+	if [ -b "$P" ]; then
+		[ "$sz" -le "$(blockdev --getsize64 "$P")" ] || die "$1 is larger than $P"
+		n=$(basename "$P"); G=/dev/$(basename "$(dirname "$(readlink -f "/sys/class/block/$n")")")
+		[ -b "$G" ] || die "disk of $P not found"
+		rg=$(blockdev --getro "$G"); rp=$(blockdev --getro "$P")
+		[ "$rg" = 0 ] || blockdev --setrw "$G"
+		[ "$rp" = 0 ] || blockdev --setrw "$P"
+	fi
+	dd if="$1" of="$P" bs=1M conv=notrunc,fsync status=none; rc=$?
+	if [ -b "$P" ]; then
+		[ "$rp" = 0 ] || blockdev --setro "$P"
+		[ "$rg" = 0 ] || blockdev --setro "$G"
+		blockdev --flushbufs "$P" 2>/dev/null
+	fi
+	[ $rc = 0 ] && [ "$(head -c "$sz" "$P" | sha256sum | cut -d' ' -f1)" = "$s" ] \
+		|| die "writing $1 to $P failed (read back differs)"
+}
+
+# First use: store the running image from boot_<s> as known good, so that there is a way back
+# (variables a*: the callers keep their own in k, f, P)
+anfang() {
+	mkdir -p "$B" "$ST"
+	[ -L "$B/good" ] && return 0
+	ak=$(krel); af=$(img "$ak")
+	if [ ! -f "$af" ]; then
+		ap=$(bootpart) || return 0
+		al=$(bildlaenge "$ap") || { say "boot partition holds no boot image, no fallback kernel saved"; return 0; }
+		head -c "$al" "$ap" > "$af.neu" && mv "$af.neu" "$af" || { rm -f "$af.neu"; die "saving the running kernel failed"; }
+		echo "$ak" >> "$ST/saved"
+		say "Running kernel $ak saved from the boot partition as fallback."
+	fi
+	ln -sfn "boot-$ak.img" "$B/good"
+	[ -L "$B/current" ] || ln -sfn "boot-$ak.img" "$B/current"
+}
+
+# checksum for the note of a failed kernel; an image built on the phone differs every time, there the kernel counts
+kennung() {
+	if builds_image && [ -f "$R/boot/vmlinuz-$1" ]; then sha "$R/boot/vmlinuz-$1"; else sha "$(img "$1")"; fi
+}
+fehlgeschlagen() { [ -f "$ST/failed" ] && grep -q "^$1 $(kennung "$1")\$" "$ST/failed"; }
+
+bauen() {   # bauen <krel>: boot image with device_image
+	mkdir -p "$B"
+	device_image "$1" "$(img "$1").neu" && bildlaenge "$(img "$1").neu" >/dev/null && sync "$(img "$1").neu" \
+		|| { rm -f "$(img "$1").neu"; die "building the boot image of $1 failed"; }
+	if [ "$(readlink "$B/good")" = "boot-$1.img" ] && [ -f "$(img "$1")" ]; then
+		# the proven image of the fallback kernel stays until the new one has started successfully
+		ln -f "$(img "$1")" "$B/boot-$1.prev.img" && ln -sfn "boot-$1.prev.img" "$B/good" \
+			|| { rm -f "$(img "$1").neu"; die "keeping the proven boot image of $1 failed"; }
+	fi
+	mv "$(img "$1").neu" "$(img "$1")"
+}
+
+# choose an image: to boot_<s>, set current, count anew; if it is not good, the probation begins
+waehlen() {
+	k=$1; f=$(img "$k")
+	[ -f "$f" ] || die "no image $f"
+	schreiben "$f"
+	ln -sfn "boot-$k.img" "$B/current"
+	if [ "$(readlink "$B/good")" = "boot-$k.img" ]; then rm -f "$ST/pending"; else echo "$k $VERSUCHE 0" > "$ST/pending"; fi
+	bootid > "$ST/chosen"
+	counter_new || die "resetting the boot counter failed"
+	sync
+	say "Kernel $k written to boot_$(slot); it starts with the next reboot."
+}
+
+zustand() {   # zustand <krel>: marks for the list
+	z=""
+	[ "$1" = "$(krel)" ] && z="$z, running"
+	[ "$1" = "$(ziel current)" ] && z="$z, next boot"
+	[ "$1" = "$(ziel good)" ] && z="$z, fallback"
+	published "$1" && z="$z, published"
+	if [ -f "$ST/pending" ] && [ "$(cut -d' ' -f1 "$ST/pending")" = "$1" ]; then z="$z, on trial"; fi
+	fehlgeschlagen "$1" && z="$z, FAILED"
+	[ -f "$ST/added" ] && grep -qx "$1" "$ST/added" && z="$z, test kernel"
+	[ -f "$ST/saved" ] && grep -qx "$1" "$ST/saved" && z="$z, saved from boot_$(slot 2>/dev/null)"
+	echo "${z#, }"
+}
+
+meldung() {
+	[ -f "$ST/rollback" ] || return 1
+	f=$(sed -n 's/^failed=//p' "$ST/rollback"); g=$(sed -n 's/^good=//p' "$ST/rollback")
+	n=$(sed -n 's/^failures=//p' "$ST/rollback")
+	[ "$f" != "$g" ] || { echo "The new boot image of kernel $f failed to boot ${n:-3} times; switched back to the previous one."; return 0; }
+	echo "Kernel $f failed to boot ${n:-3} times; switched back to $g. Run tuxling-kernel-select to choose a kernel."
+}
+
+liste() {
+	m=$(meldung) && { say "$m"; say ""; }
+	i=0
+	for f in $(images); do
+		i=$((i + 1)); k=${f##*/boot-}; k=${k%.img}
+		printf '%3d  %-32s %s\n' $i "$k" "$(zustand "$k")"
+	done
+	[ $i -gt 0 ] || say "No kernels in $B."
+	# seen: the fallback message is done
+	rm -f "$ST/rollback" "$ST/rollback.notified" "$R/run/motd.d/tuxling-kernel" 2>/dev/null
+}
+
+nummer() { images | sed -n "${1}p" | sed 's|.*/boot-||; s|\.img$||'; }
+
+# put a module folder from the build (kernel/ and groups) into the rootfs layout (kernel/, lisbon/<group>/)
+module_legen() {   # module_legen <source> <krel>
+	D=$MOD/$2
+	rm -rf "$D.neu"; mkdir -p "$D.neu/lisbon"
+	[ ! -d "$1/kernel" ] || cp -r "$1/kernel" "$D.neu/"
+	for f in modules.builtin modules.builtin.modinfo modules.order; do [ ! -f "$1/$f" ] || cp "$1/$f" "$D.neu/"; done
+	for g in "$1"/*/; do
+		g=${g%/}; n=${g##*/}
+		[ "$n" = kernel ] && continue
+		ls "$g"/*.ko >/dev/null 2>&1 || continue
+		mkdir -p "$D.neu/lisbon/$n"; cp "$g"/*.ko "$D.neu/lisbon/$n/"
+	done
+	chown -R 0:0 "$D.neu" 2>/dev/null; find "$D.neu" -type f -exec chmod 644 {} +
+	rm -rf "$D"; mv "$D.neu" "$D"
+	[ -n "$R" ] || depmod "$2" || die "depmod $2 failed"
+}
+
+hinzufuegen() {   # hinzufuegen <image> <module> [--reboot]
+	i=$1; m=${2%/}
+	bildlaenge "$i" >/dev/null || die "$i is not an Android boot image"
+	[ -d "$m" ] || die "module directory $m missing"
+	k=$(cat "$m/kernel.release" 2>/dev/null || basename "$m")
+	[ -n "$k" ] || die "kernel release unknown"
+	if command -v dpkg >/dev/null 2>&1 && dpkg -S "/usr/lib/modules/$k" >/dev/null 2>&1; then
+		die "kernel $k belongs to a package; install the package instead"
+	fi
+	[ "$k" != "$(krel)" ] || die "kernel $k is running; a test kernel needs its own kernel release"
+	anfang
+	cp "$i" "$(img "$k").neu" && mv "$(img "$k").neu" "$(img "$k")"
+	module_legen "$m" "$k"
+	grep -qx "$k" "$ST/added" 2>/dev/null || echo "$k" >> "$ST/added"
+	waehlen "$k"
+}
+
+entfernen() {
+	k=$1
+	{ grep -qx "$k" "$ST/added" 2>/dev/null || grep -qx "$k" "$ST/saved" 2>/dev/null; } \
+		|| die "$k was not added with --add; remove its package instead"
+	if command -v dpkg >/dev/null 2>&1 && dpkg -S "/usr/lib/modules/$k" >/dev/null 2>&1; then
+		die "kernel $k belongs to a package; remove the package instead"
+	fi
+	pruefen_entfernen "$k"
+	rm -f "$(img "$k")"; rm -rf "${MOD:?}/$k"
+	for l in added saved; do [ ! -f "$ST/$l" ] || { grep -vx "$k" "$ST/$l" > "$ST/$l.neu"; mv "$ST/$l.neu" "$ST/$l"; }; done
+	[ ! -f "$ST/failed" ] || { awk -v k="$k" '$1 != k' "$ST/failed" > "$ST/failed.neu"; mv "$ST/failed.neu" "$ST/failed"; }
+	say "Kernel $k removed."
+}
+
+pruefen_entfernen() {
+	[ "$1" != "$(krel)" ] || die "kernel $1 is running"
+	[ "$1" != "$(ziel current)" ] || die "kernel $1 is in the boot partition (current); select another kernel first"
+	[ "$1" != "$(ziel good)" ] || die "kernel $1 is the fallback kernel (good); start another kernel successfully first"
+	return 0
+}
+
+installiert() {
+	k=$1
+	builds_image || [ -f "$(img "$k")" ] || die "no image for $k"
+	am_geraet || { say "Not running on the phone: boot partition unchanged."; return 0; }
+	anfang
+	! builds_image || bauen "$k"
+	if fehlgeschlagen "$k"; then
+		say "Kernel $k failed to boot before and is not selected; run tuxling-kernel-select to choose it anyway."
+		return 0
+	fi
+	waehlen "$k"
+}
+
+boot_ok() {
+	k=$(krel); c=$(ziel current) || return 0
+	! ungestartet || { say "Kernel $c starts with the next reboot, nothing to confirm yet."; return 0; }
+	[ "$c" = "$k" ] || { say "Kernel $c was chosen, but $k is running: the boot partition was written another way."; return 0; }
+	[ ! -f "$ST/pending" ] || say "Kernel $k started successfully."
+	if [ "$(readlink "$B/current")" = "boot-$k.img" ]; then
+		if published "$k" || [ "$(ziel good)" = "$k" ]; then
+			ln -sfn "boot-$k.img" "$B/good"
+			rm -f "$B"/boot-*.prev.img
+		elif [ -f "$ST/pending" ]; then
+			say "It is a test kernel, the fallback stays $(ziel good)."
+		fi
+	fi
+	rm -f "$ST/pending" "$ST/starts"
+	# an image chosen by hand that failed earlier has proven itself now
+	[ ! -f "$ST/failed" ] || { awk -v k="$k" '$1 != k' "$ST/failed" > "$ST/failed.neu"; mv "$ST/failed.neu" "$ST/failed"; }
+}
+
+# Remove kernel packages linux-image-<krel> beyond BEHALTEN: running, chosen (current) and good kernel count
+# first, then the newest versions; dpkg removes the others (oldest). If that fails (dpkg locked),
+# the next successful start tries again.
+aufraeumen() {
+	command -v dpkg-query >/dev/null 2>&1 && [ -n "$KERNEL_PACKAGES" ] || return 0
+	pk=$(dpkg-query -W -f '${db:Status-Abbrev} ${Version} ${Package}\n' "$KERNEL_PACKAGES" 2>/dev/null \
+		| awk '$1 == "ii" {print $2, $3}' | sort -V -r | awk '{print $2}')
+	fest=" $(krel) $(ziel current) $(ziel good) "
+	behalten= weg= n=0
+	for p in $pk; do
+		case $fest in *" ${p#linux-image-} "*) behalten="$behalten $p"; n=$((n + 1)) ;; esac
+	done
+	for p in $pk; do
+		case "$behalten " in *" $p "*) continue ;; esac
+		if [ $n -lt $BEHALTEN ]; then behalten="$behalten $p"; n=$((n + 1)); else weg="$weg $p"; fi
+	done
+	[ -n "$weg" ] || return 0
+	say "Removing old kernel packages:$weg (kept:$behalten)"
+	# shellcheck disable=SC2086
+	dpkg --purge $weg || say "removing$weg failed; tried again after the next successful start"
+}
+
+herunterfahren() {
+	# only as ExecStop of the service that waits for the success (MAINPID set), and only at a
+	# shutdown; when the service ends itself, systemd calls ExecStop without MAINPID
+	if [ -z "${TUXLING_KERNEL_ROOT:-}" ]; then
+		[ -n "${MAINPID:-}" ] || return 0
+		[ "$(systemctl is-system-running 2>/dev/null)" = stopping ] || return 0
+	fi
+	[ -f "$ST/pending" ] || return 0
+	set -- $(cat "$ST/pending")
+	[ "$1" = "$(krel)" ] || return 0
+	[ "${3:-0}" -lt $RUECKGABE_MAX ] || { say "clean reboot of kernel $1 before success: try not given back (limit)"; return 0; }
+	m=$(counter_back "$2") || return 0
+	echo "$1 $2 $((${3:-0} + 1))" > "$ST/pending"
+	say "clean reboot of kernel $1 before success: try given back ($m)"
+}
+
+# --start, see above. The caller restarts the phone on 10; every error lets the start go on.
+starten() {
+	[ -f "$ST/pending" ] || return 0
+	k=$(krel); g=$(ziel good) || return 0; gl=$(readlink "$B/good")
+	[ "$(cut -d' ' -f1 "$ST/pending")" = "$k" ] && [ "$(readlink "$B/current")" = "boot-$k.img" ] \
+		&& [ "$gl" != "boot-$k.img" ] && [ -f "$B/$gl" ] || return 0
+	n=$(starts)
+	if [ "$n" -lt $KFEHL ]; then
+		echo $((n + 1)) > "$ST/starts"; sync
+		say "kernel $k on trial, start $((n + 1))"
+		return 0
+	fi
+	say "kernel $k: $n failed starts, back to $g"
+	i=0
+	until (schreiben "$B/$gl"); do i=$((i + 1)); [ $i -lt 3 ] || return 1; done
+	# if only a new image of the same kernel failed, the kernel itself is not noted
+	[ "$g" = "$k" ] || echo "$k $(kennung "$k")" >> "$ST/failed"
+	[ "$gl" = "boot-$g.img" ] || { mv "$B/$gl" "$(img "$g")"; ln -sfn "boot-$g.img" "$B/good"; }
+	printf 'failed=%s\ngood=%s\nfailures=%s\n' "$k" "$g" "$n" > "$ST/rollback"
+	ln -sfn "boot-$g.img" "$B/current"
+	rm -f "$ST/pending" "$ST/starts" "$ST/rollback.notified"
+	sync
+	return 10
+}
+
+# fallback message: console (stdout of the service), login text, once as a notification in Plasma
+melden() {
+	m=$(meldung) || return 0
+	say "$m"
+	mkdir -p "$R/run/motd.d" && printf '%s\n' "$m" > "$R/run/motd.d/tuxling-kernel"
+	[ ! -f "$ST/rollback.notified" ] || return 0
+	n=0
+	while [ $n -lt 60 ]; do
+		for d in /run/user/[0-9]*; do
+			u=${d##*/}
+			[ "$u" -ge 1000 ] 2>/dev/null && [ -S "$d/bus" ] || continue
+			nu=$(id -nu "$u" 2>/dev/null) || continue
+			busctl --machine="$nu@.host" --user -- call org.freedesktop.Notifications /org/freedesktop/Notifications \
+				org.freedesktop.Notifications Notify susssasa{sv}i tuxling 0 dialog-warning "Kernel update failed" \
+				"$m" 0 1 urgency y 2 0 >/dev/null 2>&1 && { touch "$ST/rollback.notified"; return 0; }
+		done
+		n=$((n + 1)); sleep 10
+	done
+}
+
+[ $# -gt 0 ] || set -- --menu
+case "$1" in
+--list) liste ;;
+--menu)
+	liste
+	[ -t 0 ] || exit 0
+	printf 'Kernel to start next (number, Enter = no change): '
+	read -r a || exit 0
+	[ -n "$a" ] || exit 0
+	k=$(nummer "$a"); [ -n "$k" ] || die "no kernel number $a"
+	sperre; am_geraet || die "not running on the phone"; anfang; waehlen "$k"
+	;;
+--add) [ $# -ge 3 ] || die "--add <image> <module directory> [--reboot]"
+	sperre; am_geraet || die "not running on the phone"
+	hinzufuegen "$2" "$3"
+	[ "${4:-}" != --reboot ] || systemctl reboot
+	;;
+--remove) [ $# -ge 2 ] || die "--remove <kernel-release>"; sperre; entfernen "$2" ;;
+--installed) [ $# -ge 2 ] || die "--installed <kernel-release>"; sperre; installiert "$2" ;;
+--check-remove) [ $# -ge 2 ] || die "--check-remove <kernel-release>"; pruefen_entfernen "$2" ;;
+--boot-ok) sperre; boot_ok ;;
+--not-started) ungestartet ;;
+--shutdown) sperre; herunterfahren ;;   # ExecStop of tuxling-kernel-boot-ok.service, lisbon-markboot.service
+--notify) melden ;;
+--start) starten ;;
+--rebuild) [ $# -ge 2 ] || die "--rebuild <kernel-release>"
+	builds_image || die "the boot image of this phone comes with the kernel package"
+	sperre; am_geraet || die "not running on the phone"
+	anfang; bauen "$2"
+	[ "$(ziel current)" != "$2" ] || waehlen "$2" ;;
+--prune) aufraeumen ;;
+-h|--help) sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//' ;;
+-*) die "unknown option $1 (--help)" ;;
+*) sperre; am_geraet || die "not running on the phone"
+	[ -f "$(img "$1")" ] || die "no kernel $1 in $B (tuxling-kernel-select --list)"
+	anfang; waehlen "$1" ;;
+esac

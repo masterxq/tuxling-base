@@ -1,0 +1,299 @@
+#!/usr/bin/python3 -IS
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Calibration of the camera modules of the OnePlus 6 for libcamera (IPA vfe170).
+
+Each camera module has got an EEPROM with the measurements of its manufacturer. This program reads one and writes
+/var/lib/libcamera/ipa/vfe170/<sensor>-unit.yaml. The EEPROM is only read, the kernel does not allow anything else.
+
+The first line of the file tells the version of the export, the phone and the module, the latter two as checksums.
+When all are the current ones there is nothing to do. The file is replaced as a whole and only with complete data:
+after an error the old one stays and the next start tries again. Only a file that belongs to another phone or module
+is removed, the camera is better off without than with foreign values.
+
+  camera-calibration <nvmem device>                    as started by tuxling-camera-calibration@.service
+  camera-calibration --dump <sensor>=<file> --output <folder>   saved content instead of the EEPROM
+"""
+
+import hashlib
+import os
+import re
+import struct
+import sys
+
+# Goes up when the files get other content, all phones write them again then
+EXPORT = 1
+
+MARKS = "# camera-calibration: export %s, phone %s, module %s"
+OUTPUT = "/var/lib/libcamera/ipa/vfe170"
+SIZE = 8192
+# What tells one module from another: the date, the measurements of white in three kinds of light and of the lens, and
+# behind them, depending on the module, its number (0xe0) or an identification (0x100)
+HEAD = 0x110
+
+# Place in the device tree (I2C bus of the camera controller, address) -> sensor
+PLACES = {
+    ("i2c-bus@0", "eeprom@50"): "imx519",
+    ("i2c-bus@0", "eeprom@51"): "imx371",
+    ("i2c-bus@1", "eeprom@51"): "imx376",
+}
+
+# The kinds of modules the layout and the use of the values have been checked with: the words at 0x00, 0x06, 0x08 and
+# 0x0a. They differ from sensor to sensor and are not measurements; modules of other suppliers have to be checked first.
+KINDS = {
+    "imx519": {(0x03, 0x52, 0x27, 0x47)},
+    "imx376": {(0x03, 0x1E, 0x25, 0x46)},
+    "imx371": {(0x06, 0x1B, 0x99, 0xFFFF)},
+}
+
+# start, end, place of the flag. A section is followed by a flag (1: valid) and the sum of its bytes modulo 255.
+SECTIONS = {
+    "imx519": {
+        "white balance": (0x000, 0x01C, 0x042),
+        "lens": (0x01C, 0x030, 0x044),
+        "shading": (0x200, 0x655, 0x656),
+        "phase": (0x800, 0x860, 0x860),
+    },
+    "imx376": {
+        "white balance": (0x000, 0x01C, 0x042),
+        "lens": (0x01C, 0x030, 0x044),
+        "shading": (0x200, 0x655, 0x656),
+        "phase gains": (0x700, 0xA7A, 0xB6C),
+        "phase": (0xB06, 0xB6C, 0xB6E),
+    },
+    "imx371": {
+        "white balance": (0x000, 0x01C, 0x042),
+        "shading": (0x200, 0x655, 0x656),
+    },
+}
+
+COLUMNS, ROWS = 17, 13
+POINTS = COLUMNS * ROWS
+
+
+class Unusable(Exception):
+    pass
+
+
+class UnknownKind(Unusable):
+    """The content is undamaged, but of a module nobody has checked"""
+
+
+def words(data, offset, count):
+    return struct.unpack_from("<%dH" % count, data, offset)
+
+
+def check(sensor, data):
+    """The content has to be complete, undamaged and of a known kind of module"""
+    if len(data) != SIZE:
+        raise Unusable("%d instead of %d bytes" % (len(data), SIZE))
+    if len(set(data)) == 1:
+        raise Unusable("the EEPROM is empty")
+
+    for name, (start, end, flag) in SECTIONS[sensor].items():
+        if data[flag] != 1:
+            raise Unusable("no valid %s data" % name)
+        if sum(data[start:end]) % 255 != data[flag + 1]:
+            raise Unusable("wrong checksum of the %s data" % name)
+
+    kind = words(data, 0x00, 1) + words(data, 0x06, 3)
+    if kind not in KINDS[sensor]:
+        raise UnknownKind("unknown kind of module, supplier %#x with the ids %#x %#x %#x" % kind)
+
+
+def white_balance(data):
+    """Red and blue relative to the green in the blue rows, at 5000 K"""
+    red, _, green, blue = words(data, 0x0C, 4)
+    if not red or not green or not blue:
+        raise Unusable("implausible white balance")
+    return [red / green, blue / green]
+
+
+def shading(data):
+    """Brightness of a white picture for R, Gr, Gb and B, 1023 is the most, rows from the top"""
+    # A page of 256 bytes holds 51 points of 5 bytes and one byte of padding
+    raw = b"".join(data[0x200 + page : 0x2FF + page] for page in range(0, 0x500, 0x100))
+    maps = [[], [], [], []]
+    for i in range(0, POINTS * 5, 5):
+        for c in range(4):
+            # The fifth byte holds the two upper bits of the four values, R in the topmost
+            maps[c].append(raw[i + c] | (raw[i + 4] >> (6 - 2 * c) & 3) << 8)
+    if any(0 in m for m in maps):
+        raise Unusable("implausible shading")
+    return maps
+
+
+def lens(data):
+    """Positions of the motor for the far and the near end"""
+    near, far = words(data, 0x24, 2)
+    if not 0 < far < near < 4096:
+        raise Unusable("implausible positions of the lens")
+    return [far, near]
+
+
+def phase_map(data, offset, scale):
+    """Way of the motor for a phase difference of one pixel, 8 columns and 6 rows"""
+    values = [x / scale for x in words(data, offset, 48)]
+    if 0 in values:
+        raise Unusable("implausible phase data")
+    return values
+
+
+def decode(sensor, data):
+    """The parameters for the algorithms of the IPA"""
+    check(sensor, data)
+    out = [("Awb", [("module", white_balance(data))]), ("LensShading", [("module", shading(data))])]
+    if sensor == "imx519":
+        out.append(("Af", [("lens", lens(data)), ("phaseMap", phase_map(data, 0x800, 1024))]))
+    elif sensor == "imx376":
+        # Each table has got a header of its version, columns and rows
+        if words(data, 0x702, 2) != (COLUMNS, ROWS) or words(data, 0xB08, 2) != (8, 6):
+            raise Unusable("unknown layout of the phase data")
+        gains = {"left": words(data, 0x8C0, POINTS), "right": words(data, 0x706, POINTS)}
+        if any(0 in g for g in gains.values()):
+            raise Unusable("implausible phase gains")
+        out.append(("Af", [("lens", lens(data)), ("phaseMap", phase_map(data, 0xB0C, 16)), ("phaseGains", gains)]))
+    return out
+
+
+def text(value):
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(text(x) for x in value) + "]"
+    return "%.9g" % value
+
+
+def tuning(marks, algorithms):
+    out = [MARKS % marks, "%YAML 1.1", "---", "version: 1", "algorithms:"]
+    for name, parameters in algorithms:
+        out.append("  - %s:" % name)
+        for key, value in parameters:
+            if isinstance(value, dict):
+                out.append("      %s:" % key)
+                out += ["        %s: %s" % (k, text(v)) for k, v in value.items()]
+            else:
+                out.append("      %s: %s" % (key, text(value)))
+    return "\n".join(out) + "\n...\n"
+
+
+def serial():
+    with open("/sys/devices/soc0/serial_number", "rb") as f:
+        return f.read().strip()
+
+
+def phone_mark(phone):
+    """Too short to find out the number of the phone, long enough to notice another one"""
+    return hashlib.sha256(b"phone:" + phone).hexdigest()[:4]
+
+
+def module_mark(phone, head):
+    return hashlib.sha256(b"module:%d:%s:%s" % (len(phone), phone, head)).hexdigest()
+
+
+def read_marks(path):
+    """Export, phone and module of a file, None without a file or the line in it"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            found = re.fullmatch(MARKS % (r"(\d+)", "([0-9a-f]+)", "([0-9a-f]+)"), f.readline().rstrip("\n"))
+    except OSError:
+        return None
+    return (int(found[1]), found[2], found[3]) if found else None
+
+
+def replace(path, content):
+    folder, name = os.path.split(path)
+    temporary = os.path.join(folder, ".%s.new" % name)
+    try:
+        with open(temporary, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fchmod(f.fileno(), 0o644)
+            os.fsync(f.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def export(sensor, source, path, phone):
+    # Without a buffer: the start only reads what it needs from the slow bus
+    with open(source, "rb", buffering=0) as f:
+        head = f.read(HEAD)
+        if len(head) != HEAD:
+            raise Unusable("%d instead of %d bytes" % (len(head), HEAD))
+        marks = (EXPORT, phone_mark(phone), module_mark(phone, head))
+        old = read_marks(path)
+        if old == marks:
+            return False
+
+        data = head
+        while len(data) < SIZE:
+            part = f.read(SIZE - len(data))
+            if not part:
+                break
+            data += part
+
+    try:
+        content = tuning(marks, decode(sensor, data))
+    except UnknownKind:
+        if old and old[2] != marks[2]:
+            os.unlink(path)
+        raise
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    replace(path, content)
+    return True
+
+
+def sensor_of(device):
+    """The camera an nvmem device belongs to, None for the ones of something else"""
+    node = os.path.realpath(os.path.join(device, "..", "of_node"))
+    bus = os.path.dirname(node)
+    if not os.path.basename(os.path.dirname(bus)).startswith("cci@"):
+        return None
+    return PLACES.get((os.path.basename(bus), os.path.basename(node)))
+
+
+def log(level, message):
+    print(("<%d>" % level if "JOURNAL_STREAM" in os.environ else "") + message, file=sys.stderr, flush=True)
+
+
+def main(args):
+    if len(args) == 1 and not args[0].startswith("-"):
+        device = os.path.realpath(os.path.join("/sys/bus/nvmem/devices", args[0]))
+        sensor, source, folder, phone = sensor_of(device), os.path.join(device, "nvmem"), OUTPUT, None
+        if not sensor:
+            log(4, "%s: not the EEPROM of a camera" % args[0])
+            return 0
+    elif len(args) == 4 and args[0] == "--dump" and args[2] == "--output":
+        sensor, _, source = args[1].partition("=")
+        folder, phone = args[3], os.environ.get("PHONE", "").encode()
+        if sensor not in SECTIONS:
+            sys.exit("unknown sensor " + sensor)
+    else:
+        sys.exit(__doc__)
+
+    path = os.path.join(folder, sensor + "-unit.yaml")
+    try:
+        if phone is None:
+            phone = serial()
+        old = read_marks(path)
+        if old and old[1] != phone_mark(phone):
+            log(5, "%s: calibration of another phone removed" % sensor)
+            os.unlink(path)
+        if export(sensor, source, path, phone):
+            log(6, "%s: calibration of the module exported" % sensor)
+    except (Unusable, OSError) as e:
+        log(4, "%s: calibration of the module not exported, %s: %s"
+            % (sensor, "the old file stays" if os.path.exists(path) else "the camera works without", e))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

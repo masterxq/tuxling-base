@@ -1,0 +1,4 @@
+# Calibration of the speaker of this device (persist). Format: firmware-holen.
+# Resistance of the voice coil measured in the factory. The kernel gives it to the speaker protection in the audio DSP; without
+# it the speaker plays as before.
+-persist /factory/audio/aw_cali.bin aw_cali.bin

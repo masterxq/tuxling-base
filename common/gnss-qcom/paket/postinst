@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+if [ "$1" = configure ]; then
+    systemd-sysusers tuxling-gnss.conf
+    /usr/lib/tuxling/presets tuxling-gnss-qcom
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        systemctl start tuxling-gnss-xtra.path tuxling-gnss.socket
+    fi
+fi

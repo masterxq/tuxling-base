@@ -92,6 +92,7 @@ deb() {
 log "version $VERSION, devices: $(echo $DEVICES)"
 
 # ---- tuxling-common ----
+# Replaces tuxling-lisbon: tuxling-kernel-select was in that package before
 K=$W/common
 tree "$CO/files" "$K"
 tree "$CO/aussehen/files" "$K"
@@ -136,8 +137,16 @@ and the comparison of the fingers of fprintd with those of the sensor. For
 phones with a sensor; their package brings the driver." \
 "Replaces: tuxling-lisbon (<< $VERSION)"
 
+# Only devices with a Qualcomm location service select this package.
+K=$W/gnss-qcom
+tree "$CO/gnss-qcom/files" "$K"
+scripts "$CO/gnss-qcom/paket" "$K"
+deb "$K" tuxling-gnss-qcom all "tuxling-common, python3 (>= 3.11), python3-dbus, ca-certificates, geoclue-2.0, polkitd, systemd" \
+    "tuxling: receive satellite positions from a Qualcomm modem"
+
 # ---- tuxling-<device> ----
 # devices/<device>/package.sh sets DEVICE_NAME and DEVICE_ARCH and defines
+#   DEVICE_FIELDS                   further control fields (optional), one "<Field>: <value>" per line
 #   device_build <work folder>      compile the helper programs of the device into the work folder
 #   device_package <package tree>   add everything besides files/ to the package tree (may use tree; B is the work
 #                                   folder of device_build, DE the folder of the device)
@@ -161,7 +170,8 @@ for DEVICE in $DEVICES; do (
 "Configuration, services, scripts and helper programs of the tuxling phone
 system for this device. Depends on tuxling-common, the device packages
 and the kernel." \
-"Protected: yes"
+"Protected: yes${DEVICE_FIELDS:+
+$DEVICE_FIELDS}"
 ) done
 
 (cd /out && sha256sum ./*.deb | sed 's|\./||' > SHA256SUMS)

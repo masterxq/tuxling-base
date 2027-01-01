@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: CC0-1.0
 # libcamera, system-wide settings (theme kamera, docs/kamera.md).
 # The cameras run through the own pipeline handler mtkisp50 (hardware ISP of the MT6785: CAMSV + DIP, package
-# libcamera of the package source tuxling). Only this handler is matched against the media devices. Tuning: from the
-# package (/usr/share/libcamera/ipa/mtkisp50/), a
-# local tuning below /etc/libcamera/ipa/mtkisp50/ wins and is kept when a new rootfs is installed.
+# libcamera of the package source tuxling). Only this handler is matched against the media devices.
+# Tuning, the first that exists: a local one below /etc/libcamera/ipa/mtkisp50/ (kept when a new rootfs is installed),
+# the one made on the phone by update-camera-tuning, the one of the installer (/usr/share/libcamera/ipa/mtkisp50/).
 %YAML 1.1
 ---
 version: 1
 configuration:
+  ipa:
+    config_paths:
+      - /etc/libcamera/ipa
+      - /var/lib/libcamera/ipa
   pipelines_match_list:
     - mtkisp50
 ...

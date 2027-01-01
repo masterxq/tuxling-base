@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What the programs of the phone may do for the user without asking: everyday things that are easy to take back. For any
+// other program, and for everything else, the prompt of keyhold asks for finger or PIN. Which program asks comes from
+// the kernel (keyhold-program), never from the program. All actions of the system: /usr/share/tuxling/polkit/actions.list
+polkit.addRule(function (action, subject) {
+	var clock = ["/usr/bin/plasma-settings", "/usr/bin/plasma-mobile-initial-start"];
+	var zone = clock.concat("/usr/bin/kded6"); // kded6: follows the network
+	var programs = {
+		"org.freedesktop.timedate1.set-timezone": zone,
+		"org.freedesktop.timedate1.set-ntp": clock,
+		"org.freedesktop.timedate1.set-time": clock,
+		"org.freedesktop.locale1.set-locale": clock,
+		"org.kde.localegenhelper.enableLocales": clock,
+		"org.kde.powerdevil.chargethresholdhelper.setthreshold": clock,
+		"org.kde.powerdevil.chargethresholdhelper.setconservationmode": clock
+	}[action.id];
+	if (!programs || !subject.local || !subject.active || !subject.isInGroup("sudo")) {
+		return;
+	}
+	try {
+		if (programs.indexOf(polkit.spawn(["/usr/libexec/keyhold/keyhold-program", String(subject.pid)])) >= 0) {
+			return polkit.Result.YES;
+		}
+	} catch (error) {
+		polkit.log("keyhold-program: " + error);
+	}
+});

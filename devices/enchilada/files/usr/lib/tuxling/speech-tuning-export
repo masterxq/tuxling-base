@@ -1,0 +1,83 @@
+#!/usr/bin/python3 -IS
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The part of update-speech-tuning that runs the script from the internet, without rights and without network.
+
+  speech-tuning-export <script> <results>    jobs on standard input, one per line:
+                                             <name> <TX device> <RX device> <rate> <variant> <band> <file>
+
+The script writes the first entry it finds for a pair of devices, and Android the one for the rate of its audio ports.
+So its export gets the entries one at a time here, until the header of the result names the rate that was asked for.
+"""
+
+import contextlib
+import functools
+import importlib.machinery
+import importlib.util
+import io
+import os
+import struct
+import sys
+
+HEADER = struct.Struct("<8s5I")		# mark, version, TX device, RX device, TX rate, RX rate
+
+
+class NoMore(Exception):
+    pass
+
+
+def load(path):
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader("script", path)
+    script = importlib.util.module_from_spec(importlib.util.spec_from_loader("script", loader))
+    loader.exec_module(script)
+    return script
+
+
+def export(script, table, data, pair, rate, variant, band, path):
+    """Returns nothing or raises: the caller looks at the file, not at what is said here"""
+    entry = 0
+
+    def one(*args):
+        result = table(*args)
+        if entry >= len(result[-1]):
+            raise NoMore("no entry for %d Hz" % rate)
+        return (*result[:-1], [result[-1][entry]])
+
+    script.lut = one
+    while True:
+        report = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(report):
+                script.cmd_export(data, [str(pair[0]), str(pair[1]), str(variant), path])
+            with open(path, "rb") as f:
+                rates = HEADER.unpack(f.read(HEADER.size))[4:]
+            if rates == (rate, rate):
+                break
+        except SystemExit:
+            pass			# not an entry of these devices
+        entry += 1
+    # the script also names the key of the variant, it contains the rate of the speech
+    if "0x%08x" % band not in report.getvalue():
+        raise ValueError("variant %d is not for %d Hz" % (variant, band))
+
+
+def main(script_path, results):
+    script = load(script_path)
+    script.sets = functools.cache(script.sets)
+    table = functools.cache(script.lut)
+    read = functools.cache(script.load)
+    failed = 0
+    for line in sys.stdin:
+        name, tx, rx, rate, variant, band, source = line.split()
+        path = os.path.join(results, name)
+        try:
+            export(script, table, read(source), (int(tx), int(rx)), int(rate), int(variant), int(band), path + ".part")
+            os.rename(path + ".part", path)
+        except (Exception, SystemExit) as e:
+            failed += 1
+            print("%s: %s %s" % (name, type(e).__name__, e))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(*sys.argv[1:]))

@@ -13,8 +13,12 @@ configure)
 		systemctl daemon-reload || true
 		udevadm control --reload || true
 		udevadm trigger --action=change /sys/class/fingerprint/fpc_spi 2>/dev/null || true
+		# newest tuning of the cameras and of the speech enhancement, in the background after apt
+		systemctl --no-block restart lisbon-camera-tuning.service lisbon-speech-tuning.service || true
 		# files of the manufacturer for keyhold: missing ones are looked for again with every update, and never stop it
 		systemctl --no-block restart lisbon-keymaster-files.service || true
+		# the same for the protection of the speaker
+		systemctl --no-block restart lisbon-speaker-files.service || true
 		if systemctl --quiet is-active keyhold-android-tee.service; then
 			systemctl --no-block start lisbon-keymaster.service || true
 		fi

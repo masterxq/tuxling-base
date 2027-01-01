@@ -4,7 +4,7 @@
 # Fixed: after the start the finger unlocks only when the PIN has been entered once; after 10 rejected
 # fingers only the PIN unlocks until the next unlock (max-tries in /etc/pam.d/kde-fingerprint).
 #
-# Finger also for administrator requests (polkit, sudo on the phone): yes | no
+# Finger also for administrator commands (sudo on the phone): yes | no
 # (with yes an enrolled finger can also approve the enrolment of further fingers)
 ADMIN=no
 # A finger that does not unlock (rejected, or a touch while only the PIN unlocks): yes = the display goes on and shows

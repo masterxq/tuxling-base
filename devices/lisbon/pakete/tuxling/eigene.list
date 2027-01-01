@@ -4,7 +4,8 @@
 v4l2-request-va-driver
 # Speech firmware of the HiFi3 (project mt6785-voice-dsp, own repository; pocket-debs recipe mt6785-voice-dsp-firmware):
 # microphone path for calls with high pass, echo cancellation, noise suppression and gain control, as
-# /usr/lib/firmware/mediatek/mt6785-voip.bin; the module option native_voip in modprobe.d requires it
+# /usr/lib/firmware/mediatek/mt6785-voip.bin; only used with the module option
+# native_voip=1 of mt6785_adsp, which is off: the speaker needs the HiFi3
 mt6785-voice-dsp-firmware
 # Speech path of the modem in a call (project ccci-speech, own repository): speech on/off through /dev/ccci_aud,
 # hostless PCM, speech parameters into the modem, call volume and mute; unit ccci-speech.service (theme ton),
@@ -17,6 +18,10 @@ tuxling-scp-firmware-lisbon
 # ModemManager plugin mtk-eccci (theme modem): pocket-debs builds it together with modemmanager (recipe modemmanager), it
 # depends on exactly that version; an update of modemmanager brings the fitting plugin along
 lisbon-mm-plugin-mtk-eccci
+# Voice over LTE and Wi-Fi calling (theme modem): registration with the network, SIP and the tunnel over WLAN (imsd), and its calls in the
+# modem (lisbon-ims, own repository). Started with ModemManager, see /usr/share/tuxling/default/tuxling-ims; each SIM is switched in the settings
+imsd
+lisbon-ims
 # Kernel (package source tuxling): meta package of the newest kernel; its installation writes the
 # boot image to boot_<s> with tuxling-kernel-select
 linux-image-tuxling-lisbon

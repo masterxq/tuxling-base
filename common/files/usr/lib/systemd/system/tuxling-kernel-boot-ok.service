@@ -1,0 +1,12 @@
+[Unit]
+Description=tuxling: confirm a new kernel after a successful start
+# Enabled by the packages of the devices whose initramfs counts the starts (tuxling-kernel-select --start).
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/tuxling/kernel-boot-ok
+ExecStop=-/usr/sbin/tuxling-kernel-select --shutdown
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

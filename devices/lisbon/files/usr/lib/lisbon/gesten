@@ -5,7 +5,7 @@
 #   camera gesture (twist twice)   -> key KEY_CAMERA on the device "SCP gestures": start the camera app. The user
 #                                    interface switches the display on through the key (wake = input).
 #   chop twice (chop chop)         -> MSC_GESTURE 77 on the device "SCP gesture events": torch on/off. The display
-#                                    stays off; while the torch is on, a logind inhibitor keeps the system awake.
+#                                    stays off. The torch stays lit in the sleep; the gesture wakes the system.
 # The devices are not opened exclusively. If they are missing (hub not there yet, module reloaded), the service
 # looks for them again every 10 s.
 import argparse
@@ -48,7 +48,6 @@ def find(name):
 class Lampe:
 	def __init__(self, led):
 		self.led = led
-		self.halter = None
 
 	def lesen(self, datei):
 		with open("/sys/class/leds/%s/%s" % (self.led, datei)) as f:
@@ -67,28 +66,6 @@ class Lampe:
 			log("torch %s: %s" % (self.led, e))
 			return
 		log("torch %s" % ("on" if an else "off"))
-		if an and self.halter is None:
-			self.halter = subprocess.Popen(["systemd-inhibit", "--what=sleep", "--who=lisbon-gesten",
-							"--why=torch", "--mode=block", "sleep", "infinity"],
-						       stdin=subprocess.DEVNULL)
-		elif not an:
-			self.freigeben()
-
-	def freigeben(self):
-		if self.halter is not None:
-			self.halter.terminate()
-			self.halter.wait()
-			self.halter = None
-
-	def pruefen(self):
-		# switched off elsewhere (camera app, quick setting): release the inhibitor
-		if self.halter is not None:
-			try:
-				if self.lesen("brightness") == 0:
-					log("torch switched off elsewhere")
-					self.freigeben()
-			except (OSError, ValueError):
-				self.freigeben()
 
 
 def main():
@@ -114,9 +91,8 @@ def main():
 					log("%s: %s" % (name, pfad))
 				except OSError as e:
 					log("%s: %s" % (pfad, e))
-		timeout = RESCAN if len(fds) < 2 or lampe.halter or kinder else None
+		timeout = RESCAN if len(fds) < 2 or kinder else None
 		bereit, _, _ = select.select(list(fds), [], [], timeout)
-		lampe.pruefen()
 		for fd in bereit:
 			try:
 				data = os.read(fd, EV.size * 32)
