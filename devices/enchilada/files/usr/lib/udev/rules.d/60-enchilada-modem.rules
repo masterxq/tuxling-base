@@ -1,0 +1,2 @@
+# Two SIM slots, both in service: ModemManager (pocket-debs, plugin qcom-soc) makes a modem object per SIM.
+ACTION!="remove", SUBSYSTEM=="net", DRIVERS=="ipa", ENV{ID_MM_QCOM_SOC_SUBSCRIPTIONS}="2"

@@ -1,0 +1,248 @@
+#!/usr/bin/python3 -IS
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tuning of the speech in calls of the OnePlus 6 (echo and noise suppression in the audio DSP), made on the phone from
+its Android.
+
+  sudo update-speech-tuning                 fetch the script and make the files
+  sudo update-speech-tuning --script <file> a copy of the script from this phone (the same version, it is checked)
+  update-speech-tuning --after-apt          as started by tuxling-speech-tuning.service: waits for the end of apt
+
+The files in Android are read by acdb.py of the project https://github.com/morgonf/altmobile. It is fetched for each run
+and not kept, always the same version (commit in the address) and only with the known checksum. It runs as a user
+without rights, without network, and sees of Android only the folders with the audio tuning, read-only.
+This program looks at each result and puts it into /usr/lib/firmware/updates/qcom/sdm845/oneplus6/voice, one file per
+output, number of microphones and width of the speech; after an error the old file stays. The kernel loads them at the
+start of a call. Without a file calls work as before, without this tuning. The proxy is taken from the environment
+(https_proxy).
+
+It runs with each installation of tuxling-enchilada, and once in the update after the first start through the installer.
+The exit code is 0 when all files are there and current, else 1.
+"""
+
+import importlib.machinery
+import importlib.util
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.dont_write_bytecode = True
+# slot, download, sandbox and how a file is put into its place are the same as for the cameras
+_loader = importlib.machinery.SourceFileLoader("tuning", os.path.join(HERE, "update-camera-tuning"))
+tuning = importlib.util.module_from_spec(importlib.util.spec_from_loader("tuning", _loader))
+_loader.exec_module(tuning)
+Failed = tuning.Failed
+
+URL = "https://raw.githubusercontent.com/morgonf/altmobile/d2adb76884bea63ebf9667aec019ee5403f8d858/tools/acdb.py"
+CHECKSUM = "e8e70bb9ef2905778d039ea55398c87aaed8066f9bdcaf1d23dff0924253629d"
+EXPORT = os.path.join(HERE, "../lib/tuxling/speech-tuning-export")
+OUTPUT = "/usr/lib/firmware/updates/qcom/sdm845/oneplus6/voice"
+AGAIN = "Try again later with: sudo update-speech-tuning"
+
+# Folders on the partition: the one Android uses, and the general one next to it
+OWN, GENERAL = "odm/etc/acdbdata/MTP", "etc/acdbdata/MTP"
+# name: ((folder, file, TX device, RX device) of the uplink, the same of the downlink), wide band differs for Bluetooth.
+# The general uplink where the own one is not for the processing the kernel selects.
+SOURCES = {
+    "earpiece-1mic": ((OWN, "Handset", 4, 7), (OWN, "Handset", 4, 7)),
+    "earpiece-2mic": ((OWN, "Handset", 6, 7), (OWN, "Handset", 4, 7)),
+    "speaker-1mic": ((GENERAL, "Speaker", 11, 14), (OWN, "Speaker", 11, 14)),
+    "speaker-2mic": ((GENERAL, "Speaker", 13, 14), (OWN, "Speaker", 11, 14)),
+    "headphones-1mic": ((OWN, "Handset", 4, 10), (OWN, "Handset", 4, 10)),
+    "headphones-2mic": ((OWN, "Handset", 6, 7), (OWN, "Handset", 4, 10)),
+    "headset-1mic": ((GENERAL, "Headset", 8, 10), (OWN, "Headset", 8, 10)),
+    "bluetooth-1mic": ((OWN, "Bluetooth", 122, 22), (OWN, "Bluetooth", 122, 22)),
+}
+WIDE = {"bluetooth-1mic": ((OWN, "Bluetooth", 123, 39), (OWN, "Bluetooth", 123, 39))}
+# Rate of the speech, variants for uplink and downlink
+BANDS = {"nb": (8000, 61, 38), "wb": (16000, 64, 41)}
+# Rate of the audio port, other than 48 kHz
+PORT_RATE = {22: 8000, 39: 16000}
+# The module that suppresses the echo, by the number of microphones: the kernel selects the processing with it
+SUPPRESSION = {"1mic": 0x10F1F, "2mic": 0x10EE1}
+
+# Layout of a result: mark, version, TX device, RX device, their rates, number of parameters, bytes in them; then for
+# each parameter module, parameter, size and the data, filled up to 4 bytes
+HEAD = struct.Struct("<8s7I")
+PARAMETER = struct.Struct("<3I")
+MOST_PARAMETERS, LARGEST = 64, 4096
+
+
+def jobs():
+    """[(name of the file, (job of the uplink, job of the downlink))], a job: name, TX, RX, rate, variant, band, source"""
+    made = []
+    for name, sources in SOURCES.items():
+        for band, (rate, *variants) in BANDS.items():
+            parts = WIDE.get(name, sources) if band == "wb" else sources
+            made.append(("%s-%s.bin" % (name, band), tuple(
+                ("%s-%s.%s" % (name, band, way), tx, rx, PORT_RATE.get(rx, 48000), variant, rate, (folder, file))
+                for way, variant, (folder, file, tx, rx) in zip(("tx", "rx"), variants, parts))))
+    return made
+
+
+def source(android, folder, file):
+    """An Android without its own folder uses the general one"""
+    name = "MTP_%s_cal.acdb" % file
+    return next((x for x in (os.path.join(folder, name), os.path.join(GENERAL, name))
+                 if os.path.isfile(os.path.join(android, x))), None)
+
+
+def check(data, tx, rx, rate):
+    """The modules in a result; anything that is not exactly one complete block for these devices is refused"""
+    if len(data) < HEAD.size:
+        raise Failed("the result is incomplete")
+    mark, version, its_tx, its_rx, tx_rate, rx_rate, count, total = HEAD.unpack_from(data)
+    if mark != b"Q6VCAL01" or version != 1:
+        raise Failed("not a tuning file")
+    if (its_tx, its_rx, tx_rate, rx_rate) != (tx, rx, rate, rate):
+        raise Failed("the result is for other devices")
+    if not 0 < count <= MOST_PARAMETERS:
+        raise Failed("implausible number of parameters")
+    modules, at, seen = [], HEAD.size, 0
+    for _ in range(count):
+        if at + PARAMETER.size > len(data):
+            raise Failed("the result is incomplete")
+        module, _parameter, size = PARAMETER.unpack_from(data, at)
+        at += PARAMETER.size
+        padded = size + -size % 4
+        if not module or not 0 < size <= LARGEST or at + padded > len(data) or any(data[at + size:at + padded]):
+            raise Failed("damaged parameter in the result")
+        at += padded
+        seen += size
+        modules.append(module)
+    if at != len(data) or seen != total:
+        raise Failed("the length of the result is wrong")
+    return modules
+
+
+def join(results, parts):
+    """The content of one file: uplink, then downlink"""
+    blocks = []
+    for name, tx, rx, rate, *_ in parts:
+        data = tuning.read_result(os.path.join(results, name))
+        modules = check(data, tx, rx, rate)
+        wanted = SUPPRESSION[name.split("-")[1]]
+        if name.endswith(".tx") != (wanted in modules):
+            raise Failed("the tuning is for another kind of processing")
+        blocks.append(data)
+    return b"".join(blocks)
+
+
+def take(results, output=OUTPUT):
+    """Puts the results in their place, returns the names without a current file"""
+    failed = []
+    for name, parts in jobs():
+        path = os.path.join(output, name)
+        try:
+            data = join(results, parts)
+            current = tuning.is_there(path, data)
+            if not current:
+                tuning.replace(path, data)
+            print("%s: %s, %d bytes" % (name, "is up to date" if current else "written", len(data)))
+        except (Failed, OSError) as e:
+            failed.append(name)
+            print("%s: %s, %s" % (name, e, "the old file stays" if os.path.exists(path)
+                                  else "such calls work without tuning"), file=sys.stderr)
+    return failed
+
+
+def job_lines(android, inside):
+    """The input of speech-tuning-export; a missing source is noticed later by the missing result"""
+    lines = []
+    for _, parts in jobs():
+        for name, tx, rx, rate, variant, band, (folder, file) in parts:
+            found = source(android, folder, file)
+            if found:
+                lines.append("%s %d %d %d %d %d %s\n" % (name, tx, rx, rate, variant, band, os.path.join(inside, found)))
+    return "".join(lines)
+
+
+def command(script, android, results):
+    """How the script is started: the sandbox of the cameras, with other folders"""
+    place = "/run/speech-tuning"
+    line = ["systemd-run", "--quiet", "--collect", "--wait", "--pipe", "--service-type=exec",
+            "--unit=update-speech-tuning-%d" % os.getpid()]
+    for setting in tuning.SANDBOX.splitlines():
+        line += ["-p", setting]
+    line += ["-p", "BindReadOnlyPaths=%s:%s/script.py" % (script, place), "-p", "BindPaths=%s:%s/results" % (results, place)]
+    for folder in OWN, GENERAL:
+        if os.path.isdir(os.path.join(android, folder)):
+            line += ["-p", "BindReadOnlyPaths=%s:%s/android/%s" % (os.path.join(android, folder), place, folder)]
+    return line + ["/usr/bin/python3", "-IS", os.path.realpath(EXPORT), place + "/script.py", place + "/results"], \
+        place + "/android"
+
+
+def run(script, android, results):
+    line, inside = command(script, android, results)
+    p = subprocess.run(line, input=job_lines(android, inside).encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return p.returncode, "".join(c if c == "\n" or " " <= c <= "~" else "?"
+                                 for c in p.stdout.decode("utf-8", "replace"))[-2000:].strip()
+
+
+def update(script):
+    android = tuning.PARTITION % ("vendor", {"a": "b", "b": "a"}[tuning.running_slot()])
+    if not os.path.exists(android):
+        raise Failed("the phone has no Android partition %s" % os.path.basename(android))
+    with tempfile.TemporaryDirectory(prefix="update-speech-tuning-", dir="/run") as work:
+        place, mounted, results = (os.path.join(work, x) for x in ("script.py", "android", "results"))
+        with open(place, "wb") as f:
+            f.write(script)
+        os.chmod(place, 0o644)
+        os.mkdir(mounted)
+        os.mkdir(results)
+        os.chmod(results, 0o777)
+        # noload: the journal would be played back even in a read-only mount, and Android checks the partition
+        p = subprocess.run(["mount", "-n", "-t", "ext4", "-o", "ro,noload,nosuid,nodev,noexec", android, mounted],
+                           stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if p.returncode:
+            raise Failed("the Android partition cannot be read (%s)" % p.stderr.strip())
+        try:
+            if not any(os.path.isdir(os.path.join(mounted, x)) for x in (OWN, GENERAL)):
+                raise Failed("no audio tuning on the Android partition")
+            code, report = run(place, mounted, results)
+        finally:
+            subprocess.run(["umount", "-n", mounted], check=True, stdin=subprocess.DEVNULL)
+        failed = take(results)
+        if (failed or code) and report:
+            print("report of the script:\n  " + report.replace("\n", "\n  "), file=sys.stderr)
+        return failed
+
+
+def known(script):
+    if not tuning.is_known(script, CHECKSUM):
+        raise Failed("the script is not the version this program knows (checksum)")
+    return script
+
+
+def main(args):
+    after_apt = args == ["--after-apt"]
+    if args and not after_apt and (len(args) != 2 or args[0] != "--script"):
+        print(__doc__.strip())
+        return 0 if args[0] in ("-h", "--help") else 2
+    if os.geteuid():
+        print("Root is needed: sudo update-speech-tuning", file=sys.stderr)
+        return 1
+    os.umask(0o022)
+    try:
+        if after_apt:
+            tuning.wait_for_apt()
+        if args and not after_apt:
+            with open(args[1], "rb") as f:
+                script = f.read(tuning.LIMIT)
+        else:
+            script = tuning.fetch(URL)
+        failed = update(known(script))
+    except (Failed, OSError, subprocess.SubprocessError) as e:
+        print("Speech tuning not updated: %s. %s" % (e, AGAIN), file=sys.stderr)
+        return 1
+    if failed:
+        print("Speech tuning: %d of %d files are not current." % (len(failed), len(jobs())), file=sys.stderr)
+        return 1
+    print("Speech tuning is up to date.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

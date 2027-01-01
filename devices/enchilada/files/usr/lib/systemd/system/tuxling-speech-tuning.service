@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Started by each installation of tuxling-enchilada (postinst), which does not wait for it: without the internet or
+# Android the old files stay, and the next one tries again. By hand: sudo update-speech-tuning
+[Unit]
+Description=Tuning of the speech in calls from the Android on the phone
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/update-speech-tuning --after-apt
+TimeoutStartSec=40min
