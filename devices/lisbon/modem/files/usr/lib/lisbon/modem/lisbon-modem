@@ -46,13 +46,14 @@
 # lisbon-modem datensim. If the multiplexer fails, the service runs without it until the next stop/start or restart
 # of the phone (as dualsim=aus, /run/lisbon-modem/mux-fehler). State: lisbon-modem status, lines "modus",
 # "karten" and "datenkarte". The roles in effect are in /run/lisbon-modem/rollen for the plugin.
-# On a slot change, match the cards by their identifier and rebind their existing
-# profiles. Only an explicit data request enables autoconnect. Moving the network
-# ports still requires a ModemManager restart after calls have ended.
+# Which card is the data card, its profiles and the notification: rules of all phones, /usr/lib/tuxling/data-sim.sh.
+# Here is what this modem needs for them: finding the cards, waiting for calls, moving the network ports (ModemManager
+# restart), the phone radio role.
 RUN=/run/lisbon-modem
 CONF=/etc/lisbon/modem-sim
 DUAL_VORGABE=an
 KARTEN_ALT=/var/lib/lisbon-modem/karten
+DATA_SIM_STATE=/var/lib/tuxling/data-sim
 WWAN_AT=/sys/module/eccci/parameters/wwan_at
 NV=/var/lib/lisbon-modem/nv
 DBG=/sys/kernel/debug/lisbon-modem
@@ -241,88 +242,9 @@ datensim_zeigen() {
 	done
 	nmcli -t -f NAME,TYPE,DEVICE c show --active 2>/dev/null | awk -F: '$2 == "gsm" { print "active: " $1 " on " $3 }'
 }
-# Only an ICCID identifies a subscription. A device ID describes its current
-# slot and must never be used to assign an unbound profile to a new card.
-nm_profile_lesen() {
-	profile= auto_slots=
-	liste=$(LC_ALL=C nmcli -t -f UUID,TYPE c show) || return 1
-	# NM can reorder connections between two reads.
-	liste=$(printf '%s\n' "$liste" | LC_ALL=C sort) || return 1
-	while IFS=: read -r u typ; do
-		[ "$typ" = gsm ] || continue
-		si=$(LC_ALL=C nmcli -g gsm.sim-id c show uuid "$u") || return 1
-		[ -n "$si" ] || continue
-		case "$si" in
-		"$icc1") slot=1; sd=$dev1 ;;
-		"$icc2") slot=2; sd=$dev2 ;;
-		*) continue ;;
-		esac
-		di=$(LC_ALL=C nmcli -g gsm.device-id c show uuid "$u") || return 1
-		ac=$(LC_ALL=C nmcli -g connection.autoconnect c show uuid "$u") || return 1
-		case "$ac" in yes) auto_slots=$auto_slots$slot ;; no) ;; *) return 1 ;; esac
-		# Keep the old binding in the in-memory snapshot for rollback.
-		bind=ok
-		[ "$di" = "$sd" ] || bind=old:$di
-		profile="$profile
-$u $slot $bind $ac"
-	done <<EOF
-$liste
-EOF
-}
-
-# On a physical swap keep the data switch and the selected profile intact.
-# Only an explicit data request can turn autoconnect on.
-nm_auswahl() {
-	DATEN_PROFIL= eigen= an=
-	while read -r u slot bind ac; do
-		[ "$slot" = "$1" ] || continue
-		eigen="${eigen:+$eigen }$u"
-		[ "$ac" != yes ] || an="${an:+$an }$u"
-	done <<EOF
-$profile
-EOF
-	case "$2" in
-	an) if [ -n "${3:-}" ]; then
-			case " $eigen " in *" $3 "*) DATEN_PROFIL=$3 ;; *) return 1 ;; esac
-			return 0
-		fi
-		DATEN_PROFIL=${an:-$eigen}
-	    case "$DATEN_PROFIL" in
-	    *" "*|"") err "no unambiguous data profile in slot $1"; return 1 ;;
-	    esac ;;
-	behalten) case "$an" in *" "*) ;; *) DATEN_PROFIL=$an ;; esac ;;
-	aus) ;;
-	*) return 1 ;;
-	esac
-}
-
-nm_datensim() {
-	while read -r u slot bind ac; do
-		[ -n "$u" ] || continue
-		case "$2" in
-		an) [ "$u" != "$DATEN_PROFIL" ] && disable=yes || disable=no ;;
-		behalten) [ "$slot" != "$1" ] && disable=yes || disable=no ;;
-		aus) disable=yes ;;
-		esac
-		if [ "$ac" = yes ] && [ "$disable" = yes ]; then
-			nmcli c modify uuid "$u" connection.autoconnect no || return 1
-			restore_autoconnect="$restore_autoconnect $u"
-		fi
-		if [ "$bind" != ok ]; then
-			case "$slot" in 1) sd=$dev1 ;; 2) sd=$dev2 ;; esac
-			nmcli c modify uuid "$u" gsm.device-id "$sd" || return 1
-			restore_bindings="$restore_bindings
-$u $bind"
-		fi
-	done <<EOF
-$profile
-EOF
-	if [ "$2" = an ]; then
-		case " $an " in *" $DATEN_PROFIL "*) return 0 ;; esac
-		nmcli c modify uuid "$DATEN_PROFIL" connection.autoconnect yes || return 1
-		enabled_profile=$DATEN_PROFIL
-	fi
-	return 0
+# Rules shared by all phones; loaded only where they are needed, the modem start does not depend on them.
+regeln_laden() {
+	command -v data_sim_decide >/dev/null || . /usr/lib/tuxling/data-sim.sh
 }
 
 # Observe NM autoconnect first. The bearer plugin handles packet service
@@ -467,47 +389,27 @@ EOF
 	esac
 }
 
-fingerabdruck() {
-	[ -n "$1" ] || return 0
-	printf '%s' "$1" | sha256sum | cut -d' ' -f1
-}
-schacht() {
-	case "$1" in "") ;; "$id1") echo 1 ;; "$id2") echo 2 ;; esac
-}
-kennung() { case "$1" in 1) echo "$id1" ;; 2) echo "$id2" ;; esac; }
-
+# Roles for the cards $1: the data card by the common rules ($2 keep|on, $3 slot, $4 profile), the phone radio role here
 rollen_ermitteln() {
-	id1=$(fingerabdruck "$icc1") id2=$(fingerabdruck "$icc2")
 	tel_v=$(telefonkarte_konf) dat_v=$(datenkarte_konf)
-	tel_id=$(gespeichert telefon_id) dat_id=$(gespeichert daten_id)
 	prev_tel=$(gespeichert telefonkarte_vorgabe) prev_dat=$(gespeichert datenkarte_vorgabe)
+	tel_id=$(gespeichert telefon_id)
 	[ "$prev_tel" = "$tel_v" ] || tel_id=
-	[ "$prev_dat" = "$dat_v" ] || dat_id=
-	tel=$(schacht "$tel_id") dat=$(schacht "$dat_id")
-	aktion=behalten
-	letzte=$(gespeichert letzte_daten_id)
-	if [ -n "$letzte" ] && [ -z "$(schacht "$letzte")" ] && [ -z "$dat" ]; then
-		aktion=aus
-	fi
+	# A data card configured anew counts instead of the remembered one.
+	data_sim_forget=
+	[ -z "$prev_dat" ] || [ "$prev_dat" = "$dat_v" ] || data_sim_forget=1
+	data_sim_decide "$1" "$dat_v" "$2" "${3:-}" "${4:-}" || return 1
+	dat=$data_slot
+	tel=$(data_sim_slot_of "$tel_id")
 	case "$1" in
-	0) tel=$tel_v dat=$dat_v ;;
-	1|2) tel=$1 dat=$1
-		# A lone SIM is a temporary fallback for both roles. Retain the
-		# preference for a previously seen pair, even while one is absent.
-		[ -n "$dat_id" ] || [ "$prev_dat" = neu ] || dat_id=$(kennung "$dat") ;;
+	0) tel=$tel_v ;;
+	1|2) tel=$1 ;;
 	12)
-		# On migration, an unambiguous active subscription gives the previous
-		# data role even when the cards were swapped before the first boot.
-		if [ -z "$dat_id" ] && [ -z "$prev_dat" ]; then
-			case "$auto_slots" in 1) dat=1 ;; 2) dat=2 ;; esac
-		fi
-		dat=${dat:-$dat_v}
 		if [ -z "$tel" ] && { [ -z "$prev_tel" ] || [ "$prev_tel" = "$tel_v" ]; }; then
 			if [ "$tel_v" = "$dat_v" ]; then tel=$dat; else tel=$((3 - dat)); fi
 		fi
 		tel=${tel:-$tel_v}
-		[ -n "$tel_id" ] || tel_id=$(kennung "$tel")
-		[ -n "$dat_id" ] || dat_id=$(kennung "$dat") ;;
+		[ -n "$tel_id" ] || tel_id=$(data_sim_id "$tel") ;;
 	esac
 }
 
@@ -518,28 +420,32 @@ rollen_sichern() (
 		echo "telefonkarte_vorgabe=$tel_v"
 		echo "datenkarte_vorgabe=$dat_v"
 		echo "telefon_id=$tel_id"
-		echo "daten_id=$dat_id"
 		echo "telefonkarte=$tel"
 		echo "datenkarte=$dat"
-		[ "$1" = 0 ] || letzte=$(kennung "$dat")
-		echo "letzte_daten_id=$letzte"
 	} > "$KARTEN_ALT.neu" && mv "$KARTEN_ALT.neu" "$KARTEN_ALT"
+)
+# The APN detection adds the profile of a new card while its slot is taken over: decide again. The data slot has to
+# stay, the calls were checked and ModemManager was stopped for it.
+rollen_erneut() {
+	alt_dat=$dat
+	rollen_ermitteln "$1" keep || return 1
+	[ "$1" != 0 ] || dat=${owner:-$dat}
+	[ "$dat" = "$alt_dat" ]
+}
+# The remembered data card of older versions was in $KARTEN_ALT. A stand-in for a missing one is noted as switched off:
+# when it connects by itself, the user switched mobile data on for it.
+datenkarte_uebernehmen() (
+	[ ! -e "$DATA_SIM_STATE" ] && id=$(gespeichert daten_id) && [ -n "$id" ] || return 0
+	letzte=$(gespeichert letzte_daten_id) ersatz=
+	[ "$letzte" = "$id" ] || ersatz=$letzte
+	umask 077
+	mkdir -p "$(dirname "$DATA_SIM_STATE")" &&
+		printf 'data_sim=%s\nlast=%s\noff=%s\n' "$id" "$letzte" "$ersatz" > "$DATA_SIM_STATE"
 )
 # data card and card changes one after the other (lock until the end of the call)
 wechsel_sperre() {
 	exec 9>$RUN/wechsel.sperre || return 1
 	flock 9
-}
-# notification to every running user session (org.freedesktop.Notifications)
-melden() {
-	for d in /run/user/[0-9]*; do
-		u=${d##*/}
-		[ "$u" -ge 1000 ] 2>/dev/null && [ -S "$d/bus" ] || continue
-		n_=$(id -nu "$u" 2>/dev/null) || continue
-		r_=$(busctl --machine="$n_@.host" --user -- call org.freedesktop.Notifications /org/freedesktop/Notifications \
-			org.freedesktop.Notifications Notify susssasa{sv}i "Mobile network" 0 network-mobile-100 "$1" "$2" 0 0 -1 \
-			2>&1 >/dev/null) || err "notification to $n_ not delivered: $r_"
-	done
 }
 # the modem object of slot $1 has a SIM
 sim_objekt_da() {
@@ -601,7 +507,7 @@ wechsel_zurueck() {
 				anruf_at_status 1 && anruf_at_status 2 || return 1
 			fi
 		fi
-		for file in "$CONF" "$KARTEN_ALT"; do
+		for file in "$CONF" "$KARTEN_ALT" "$DATA_SIM_STATE"; do
 			if [ -f "$backup/${file##*/}" ]; then
 				cp -p "$backup/${file##*/}" "$file" || return 1
 			else
@@ -614,25 +520,14 @@ wechsel_zurueck() {
 			rollen_schreiben || return 1
 		fi
 	fi
-	if [ -n "$enabled_profile" ]; then
-		nmcli c modify uuid "$enabled_profile" connection.autoconnect no || err "autoconnect not switched off"
-	fi
-	while read -r u bind; do
-		[ -n "$u" ] || continue
-		nmcli c modify uuid "$u" gsm.device-id "${bind#old:}" || err "device binding not restored"
-	done <<EOF
-$restore_bindings
-EOF
-	for u in $restore_autoconnect; do
-		nmcli c modify uuid "$u" connection.autoconnect yes || err "autoconnect not restored"
-	done
+	data_sim_undo
 }
 
 wechsel() (
-	: > "$RUN/karten-ruhe" || return 1
-	restore_bindings= restore_autoconnect= enabled_profile= stopped= backup= tmpdir=
+	regeln_laden && : > "$RUN/karten-ruhe" || return 1
+	stopped= backup= tmpdir=
 	trap 'wechsel_zurueck || err "the previous data role could not be restored safely"
-	if [ -n "$tmpdir" ]; then rm -f "$tmpdir/${CONF##*/}" "$tmpdir/${KARTEN_ALT##*/}"; rmdir "$tmpdir"; fi
+	if [ -n "$tmpdir" ]; then rm -f "$tmpdir/${CONF##*/}" "$tmpdir/${KARTEN_ALT##*/}" "$tmpdir/${DATA_SIM_STATE##*/}"; rmdir "$tmpdir"; fi
 	if [ -n "$stopped" ]; then systemctl start ModemManager.service; fi
 	rm -f "$RUN/karten-ruhe"' 0
 	alt=$(karten)
@@ -643,27 +538,24 @@ wechsel() (
 		[ "$(date +%s)" -lt "$ende" ] || { err "SIM identifiers not readable yet"; return 1; }
 		sleep 3
 	done
-	nm_profile_lesen || return 1
-	rollen_ermitteln "$1"
 	owner=$(sed -n 's/^ID_MM_PHYSDEV_UID=mtk-eccci-sim//p' "$RUN/netz")
-	if [ "$2" != automatisch ]; then
-		dat=$2 dat_id=$(kennung "$2") aktion=an
+	datenkarte_uebernehmen || return 1
+	if [ "$2" = automatisch ]; then
+		rollen_ermitteln "$1" keep || return 1
+	else
+		rollen_ermitteln "$1" on "$2" "${4:-}" || return 1
 	fi
-	if [ "$1" = 0 ]; then
-		dat=${owner:-$dat}
-		aktion=aus
-	fi
+	# Without a card the network ports stay where they are.
+	[ "$1" != 0 ] || dat=${owner:-$dat}
 	snapshot="$icc1:$icc2:$dev1:$dev2"
-	nm_auswahl "$dat" "$aktion" "${4:-}" || return 1
 	# A delayed switch must not pick a different profile or undo a user
 	# change made during the call. Recheck before stopping either modem.
 	guard=
 	if [ "$owner" != "$dat" ] || [ "$2" != automatisch ]; then
 		guard=1
-		selected=$profile
 		anruf_abwarten "$3" Kartenwechsel "$1" || return 1
-		nm_profile_lesen || return 1
-		[ "$selected" = "$profile" ] || { err "profile selection changed"; return 1; }
+		data_sim_unchanged || { [ "$2" = automatisch ] && rollen_erneut "$1"; } ||
+			{ err "profile selection changed"; return 1; }
 	fi
 	mm_kennungen "$1" && [ "$snapshot" = "$icc1:$icc2:$dev1:$dev2" ] || return 1
 	if [ -n "$guard" ]; then
@@ -681,17 +573,21 @@ wechsel() (
 	[ ! -e "$RUN/karten-neu" ] || return 1
 	if [ "$2" != automatisch ]; then
 		tmpdir=$(mktemp -d "$RUN/rollback.XXXXXX") || return 1
-		for file in "$CONF" "$KARTEN_ALT"; do
+		for file in "$CONF" "$KARTEN_ALT" "$DATA_SIM_STATE"; do
 			[ ! -e "$file" ] || cp -p "$file" "$tmpdir/" || return 1
 		done
 		backup=$tmpdir
 	fi
-	nm_datensim "$dat" "$aktion" || return 1
+	versuch=1
+	until data_sim_apply; do
+		[ $? = 2 ] && [ "$2" = automatisch ] && [ $versuch -lt 4 ] && rollen_erneut "$1" || return 1
+		versuch=$((versuch + 1))
+	done
 	if [ "$2" != automatisch ]; then
 		konfig_setzen datenkarte "$dat" || return 1
 		dat_v=$dat
 	fi
-	rollen_sichern "$1" || return 1
+	rollen_sichern "$1" && data_sim_save || return 1
 	if [ "$alt" != "$1" ]; then
 		echo "LISBON_KARTEN=$1" > "$RUN/karten.neu" && mv "$RUN/karten.neu" "$RUN/karten" || return 1
 		systemctl kill -s HUP --kill-whom=main lisbon-modem.service || return 1
@@ -709,21 +605,21 @@ wechsel() (
 	else
 		rollen_schreiben || return 1
 	fi
-	if [ "$1" != 0 ] && [ "$aktion" = aus ]; then
-		melden "Default SIM for mobile data changed" "The previous data card is missing. Mobile data is off."
-	fi
+	data_sim_notify_change
 	connected=
-	if [ -n "$DATEN_PROFIL" ] && { [ "$2" != automatisch ] || [ "$owner" != "$dat" ]; } &&
+	# data_sim_pending: NetworkManager does not connect by itself what the rules ended, and did not take it yet.
+	if [ -n "$data_profile" ] && { [ "$2" != automatisch ] || [ "$owner" != "$dat" ] || [ -n "$data_sim_pending" ]; } &&
 	   [ "$(LC_ALL=C nmcli -t radio wwan 2>/dev/null)" = enabled ]; then
 		# A physical swap cannot be undone. Only explicit switches roll back.
 		case "$dat" in 1) target=$icc1 ;; 2) target=$icc2 ;; esac
-		if daten_verbinden "$dat" "$DATEN_PROFIL" "$target"; then
+		if daten_verbinden "$dat" "$data_profile" "$target"; then
 			connected=1
 		elif [ "$2" != automatisch ]; then
 			return 1
 		fi
 	fi
-	backup= restore_bindings= restore_autoconnect= enabled_profile=
+	backup=
+	data_sim_done
 	# A role change with the radio off still persists.
 	if [ "${5:-}" = --warten ] && [ -z "$connected" ]; then
 		err "data card set, mobile radio is off or not available"; return 1
@@ -784,7 +680,7 @@ case "${1:-}" in
 	       *) err "usage: lisbon-modem modus start|nach"; exit 2 ;; esac ;;
 	datensim) if [ -n "${2:-}" ]; then datensim_setzen "$2" "${3:-}"; else datensim_zeigen; fi ;;
 	datensim-profil) datensim_profil "${2:-}" || {
-		melden "Mobile data" "The data card or the connection could not be set up."
+		regeln_laden && data_sim_notify "Mobile data" "The data card or the connection could not be set up."
 		exit 1
 	} ;;
 	karten-wechsel) karten_wechsel ;;
