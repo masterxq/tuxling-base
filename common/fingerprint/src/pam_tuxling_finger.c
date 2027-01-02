@@ -4,7 +4,7 @@
  * The module never talks to fprintd; pam_fprintd does that in the same stack.
  *
  * Settings (static, root only): defaults in /usr/share/tuxling/default/tuxling-fingerprint, then
- * /etc/lisbon/fingerprint.conf (a key there overrides the default), KEY=VALUE lines, '#' starts a comment.
+ * /etc/tuxling/fingerprint.conf (a key there overrides the default), KEY=VALUE lines, '#' starts a comment.
  *   ADMIN=yes|no            fingerprint also for administrator commands (sudo); default no
  *   PIN_AFTER_HOURS=<n>     the fingerprint needs a PIN entry within the last n hours; 0 = off (default)
  * Questions of polkit take the finger beside the PIN (keyhold-finger), with the rules of the lock screen.
@@ -48,7 +48,7 @@
 
 static const char *const conf_files[] = {
 	"/usr/share/tuxling/default/tuxling-fingerprint",
-	"/etc/lisbon/fingerprint.conf",
+	"/etc/tuxling/fingerprint.conf",
 };
 #define PIN_RECORD "tuxling-fingerprint-pin"
 

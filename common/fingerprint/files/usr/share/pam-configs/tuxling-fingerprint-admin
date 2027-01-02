@@ -1,4 +1,4 @@
-Name: Fingerprint for administrator prompts (ADMIN in /etc/lisbon/fingerprint.conf)
+Name: Fingerprint for administrator prompts (ADMIN in /etc/tuxling/fingerprint.conf)
 Default: yes
 Priority: 270
 Auth-Type: Primary
