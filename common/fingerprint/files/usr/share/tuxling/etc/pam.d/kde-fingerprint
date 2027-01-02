@@ -3,7 +3,7 @@
 # To change it, remove the link and put a copy in its place; the copy then misses later changes.
 # tuxling (docs/fingerabdruck.md): fingerprint on the lock screen. pam_fprintd waits without a
 # time limit for up to 10 fingers; before it and after a match pam_tuxling_finger checks the rules of
-# /usr/share/tuxling/default/tuxling-fingerprint and /etc/lisbon/fingerprint.conf (PIN after the start) and reports "not available" after 10 rejected fingers:
+# /usr/share/tuxling/default/tuxling-fingerprint and /etc/tuxling/fingerprint.conf (PIN after the start) and reports "not available" after 10 rejected fingers:
 # kscreenlocker then leaves the finger out until the unlock. Every "not available" comes from pam_tuxling_finger with
 # the reason as the last message (also for pam_fprintd: no finger enrolled, sensor not ready); the
 # lock screen shows it in the PIN field. Without pam_kwallet5: without PAM_AUTHTOK it asks for a password itself,
