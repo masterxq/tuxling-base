@@ -8,6 +8,6 @@ After=lisbon-modem.service ModemManager.service NetworkManager.service
 Type=oneshot
 UMask=0077
 ExecStart=/usr/lib/lisbon/modem/lisbon-modem datensim-profil %i
-TimeoutStartSec=15min
+TimeoutStartSec=20min
 StandardOutput=journal
 StandardError=journal

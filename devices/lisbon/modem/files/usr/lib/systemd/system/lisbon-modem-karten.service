@@ -11,5 +11,11 @@ After=lisbon-modem.service ModemManager.service NetworkManager.service
 Type=oneshot
 ExecStart=/usr/lib/lisbon/modem/lisbon-modem karten-wechsel
 TimeoutStartSec=70min
+# It fails when a SIM cannot be read yet, a call takes too long or a profile changes meanwhile. Later again then, less and
+# less often; the timer does not wake the phone. Without an order left, or without the modem service, it ends well.
+Restart=on-failure
+RestartSec=1min
+RestartSteps=4
+RestartMaxDelaySec=15min
 StandardOutput=journal
 StandardError=journal
