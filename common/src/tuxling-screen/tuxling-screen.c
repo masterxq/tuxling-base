@@ -1188,7 +1188,8 @@ static int splash_stay(void)
 	pid_t pid;
 
 	fb_name(proc, first, sizeof(first));
-	if (strstr(first, "drmfb"))
+	/* simpledrm ("simpledrmdrmfb") is the framebuffer of the bootloader, not yet the display driver */
+	if (strstr(first, "drmfb") && !strstr(first, "simpledrm"))
 		again = 2;	/* the display driver was there first, only the session is still to come */
 	pid = fork();
 	if (pid)
